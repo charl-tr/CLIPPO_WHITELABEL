@@ -10,7 +10,7 @@ import time
 from typing import Optional, Callable, Dict, Any, List, Tuple
 from datetime import datetime
 from steps.base import StepResult
-from shared.db import supabase
+from shared.db import supabase, VIDEOS_TABLE_NAME
 from dotenv import load_dotenv
 import logging
 
@@ -91,7 +91,7 @@ def update_supabase(video_id: str, progress: int = None, status: str = None):
             logging.warning(f"[MERGE] Supabase not available, cannot update status for {video_id}")
             return
         try:
-            supabase.table("videos_Ovirank").update(updates).eq("id", video_id).execute()
+            supabase.table(VIDEOS_TABLE_NAME).update(updates).eq("id", video_id).execute()
         except Exception as e:
             logging.error(f"[MERGE] Failed to update Supabase: {e}")
 

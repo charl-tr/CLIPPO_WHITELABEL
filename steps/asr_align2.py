@@ -27,6 +27,7 @@ except Exception:
     detect = None  # noqa: F811
 
 from steps.base import StepResult, supabase
+from shared.db import VIDEOS_TABLE_NAME
 
 
 # ---------- Logging bootstrap (robuste) ----------
@@ -121,7 +122,7 @@ def update_progress_in_db(video_id: str, progress_data: dict):
     """
     try:
         # Toujours mettre à jour, même si déjà RUNNING (pour la progression)
-        result = supabase.table("videos_Ovirank").update(progress_data).eq("id", video_id).execute()
+        result = supabase.table(VIDEOS_TABLE_NAME).update(progress_data).eq("id", video_id).execute()
         logging.info(f"[ASR] DB progress updated: {progress_data}")
         return result
     except Exception as e:

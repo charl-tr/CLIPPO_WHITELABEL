@@ -13,7 +13,7 @@ from pathlib import Path
 # Ajouter le chemin racine du projet au sys.path
 sys.path.append(str(Path(__file__).resolve().parent.parent))
 
-from shared.db import supabase
+from shared.db import supabase, VIDEOS_TABLE_NAME
 
 YID = re.compile(r"(?:v=|youtu\.be/)([A-Za-z0-9_-]{11})")
 
@@ -114,7 +114,7 @@ def extract_video_id(url: str, logger) -> str:
 def check_video_exists(video_id: str, supabase: Client, logger) -> dict | None:
     """Check if the video already exists in Supabase."""
     try:
-        res = supabase.table("videos_Ovirank").select("*").eq("id", video_id).single().execute()
+        res = supabase.table(VIDEOS_TABLE_NAME).select("*").eq("id", video_id).single().execute()
         logger.debug(f"[check_video_exists] Résultat Supabase pour {video_id}: {res}")
         
         # Vérifier si on a des données
@@ -187,7 +187,7 @@ def insert_new_video(video_id: str, url: str, supabase: Client, logger, metadata
         cleaned_video = {k: v for k, v in new_video.items() if v is not None}
         logger.debug(f"[insert_new_video] Données nettoyées pour insertion: {cleaned_video}")
         
-        insert_res = supabase.table("videos_Ovirank").insert(cleaned_video).execute()
+        insert_res = supabase.table(VIDEOS_TABLE_NAME).insert(cleaned_video).execute()
         logger.debug(f"[insert_new_video] Résultat insertion: {insert_res}")
         
         # Vérifier les erreurs Supabase
@@ -215,7 +215,7 @@ def check_and_insert_video(video_id: str, url: str, supabase: Client, logger) ->
     """Check if the video exists in Supabase, and insert it if not."""
     try:
         # Vérifier si la vidéo existe
-        res = supabase.table("videos_Ovirank").select("*").eq("id", video_id).single().execute()
+        res = supabase.table(VIDEOS_TABLE_NAME).select("*").eq("id", video_id).single().execute()
         logger.info(f"Video with ID {video_id} already exists.")
         return {"message": "Video already exists", "data": res}
     except APIError as e:
@@ -236,7 +236,7 @@ def check_and_insert_video(video_id: str, url: str, supabase: Client, logger) ->
                 "diar_progress": 0,
                 "merge_progress": 0,
             }
-            insert_res = supabase.table("videos_Ovirank").insert(new_video).execute()
+            insert_res = supabase.table(VIDEOS_TABLE_NAME).insert(new_video).execute()
             if getattr(insert_res, "error", None):
                 logger.error(f"Failed to insert video: {insert_res.error}")
                 raise Exception(f"Failed to insert video: {insert_res.error}")
@@ -280,7 +280,7 @@ def process_video_request(url: str, supabase: Client, logger, metadata: dict) ->
         update_data = {k: v for k, v in update_data.items() if v is not None}
         logger.debug(f"[process_video_request] Données de mise à jour: {update_data}")
         
-        supabase.table("videos_Ovirank").update(update_data).eq("id", video_id).execute()
+        supabase.table(VIDEOS_TABLE_NAME).update(update_data).eq("id", video_id).execute()
         logger.info(f"[process_video_request] ✅ Vidéo {video_id} mise à jour avec succès")
         return {"message": "Video updated successfully", "data": update_data}
 

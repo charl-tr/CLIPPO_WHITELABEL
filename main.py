@@ -127,13 +127,14 @@ async def debug_supabase():
         from shared.db import supabase
         
         # Test 1: Requête simple
-        simple_response = supabase.table("videos_Ovirank").select("id, title").limit(3).execute()
+        from shared.db import VIDEOS_TABLE_NAME
+        simple_response = supabase.table(VIDEOS_TABLE_NAME).select("id, title").limit(3).execute()
         
         # Test 2: Compter les vidéos
-        count_response = supabase.table("videos_Ovirank").select("id", count="exact").execute()
+        count_response = supabase.table(VIDEOS_TABLE_NAME).select("id", count="exact").execute()
         
         # Test 3: Requête avec toutes les colonnes
-        full_response = supabase.table("videos_Ovirank").select("*").limit(1).execute()
+        full_response = supabase.table(VIDEOS_TABLE_NAME).select("*").limit(1).execute()
         
         return {
             "status": "ok",

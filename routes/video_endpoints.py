@@ -160,7 +160,8 @@ def get_all_videos():
 def get_video(video_id: str):
     try:
         # Dynamically fetch video using the provided video_id
-        video = supabase.table("videos_Ovirank").select("*").eq("id", video_id).single().execute()
+        from shared.db import VIDEOS_TABLE_NAME
+        video = supabase.table(VIDEOS_TABLE_NAME).select("*").eq("id", video_id).single().execute()
         if not video.data:
             raise HTTPException(status_code=404, detail="Vidéo non trouvée.")
         return {"video": video.data}
@@ -807,7 +808,8 @@ def refresh_status():
         cleanup_stale_locks()
         
         # Récupérer toutes les vidéos avec diar_needed et les statuts actuels (inclure transcript pour vérification)
-        videos = supabase.table("videos_Ovirank").select("id, diar_needed, audio_status, asr_status, asr_progress, diar_status, diar_progress, merge_status, transcript").execute()
+        from shared.db import VIDEOS_TABLE_NAME
+        videos = supabase.table(VIDEOS_TABLE_NAME).select("id, diar_needed, audio_status, asr_status, asr_progress, diar_status, diar_progress, merge_status, transcript").execute()
         print(f"[DEBUG] Retrieved {len(videos.data) if videos.data else 0} videos")
         if not videos.data:
             return {"message": "No videos found in the database."}
@@ -875,7 +877,8 @@ def refresh_status():
                                 # final.json existe mais transcript pas dans DB → sauvegarder le transcript
                                 print(f"[DEBUG] ⚠️ {video_id}: final.json trouvé mais transcript manquant en DB, sauvegarde...")
                                 try:
-                                    supabase.table("videos_Ovirank").update({
+                                    from shared.db import VIDEOS_TABLE_NAME
+                                    supabase.table(VIDEOS_TABLE_NAME).update({
                                         "transcript": final_data
                                     }).eq("id", video_id).execute()
                                     audio_status = "COMPLETE"
@@ -1105,7 +1108,8 @@ def refresh_status():
                                     # final.json existe mais transcript pas dans DB → sauvegarder le transcript
                                     print(f"[DEBUG] ⚠️ {video_id}: final.json trouvé dans tmp_dir mais transcript manquant en DB, sauvegarde...")
                                     try:
-                                        supabase.table("videos_Ovirank").update({
+                                        from shared.db import VIDEOS_TABLE_NAME
+                                        supabase.table(VIDEOS_TABLE_NAME).update({
                                             "transcript": final_data
                                         }).eq("id", video_id).execute()
                                         merge_status = "COMPLETE"
@@ -1240,7 +1244,8 @@ def refresh_status():
         # Mettre à jour les statuts dans la base de données
         for update in updates:
             try:
-                result = supabase.table("videos_Ovirank").update(update).eq("id", update["id"]).execute()
+                from shared.db import VIDEOS_TABLE_NAME
+                result = supabase.table(VIDEOS_TABLE_NAME).update(update).eq("id", update["id"]).execute()
                 if update.get("id") == "Mq8G8WJd5Ak":
                     print(f"[DEBUG] Update result for Mq8G8WJd5Ak: {result.data if hasattr(result, 'data') else 'no data'}")
             except Exception as e:
@@ -1508,7 +1513,8 @@ def stop_video_processing(video_id: str):
 def get_step_status(video_id: str):
     try:
         # Fetch the video status from the database
-        video = supabase.table("videos_Ovirank").select("status", "asr_status", "progress", "asr_progress", "last_error").eq("id", video_id).single().execute()
+        from shared.db import VIDEOS_TABLE_NAME
+        video = supabase.table(VIDEOS_TABLE_NAME).select("status", "asr_status", "progress", "asr_progress", "last_error").eq("id", video_id).single().execute()
         if not video.data:
             raise HTTPException(status_code=404, detail="Video not found.")
 

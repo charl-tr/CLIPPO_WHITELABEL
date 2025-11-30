@@ -317,7 +317,8 @@ class YouTubeChannelService:
     def get_existing_videos(self) -> List[str]:
         """Récupère la liste des IDs de vidéos existantes dans la base"""
         try:
-            response = supabase.table("videos_Ovirank").select("id").execute()
+            from shared.db import VIDEOS_TABLE_NAME
+            response = supabase.table(VIDEOS_TABLE_NAME).select("id").execute()
             return [video['id'] for video in response.data] if response.data else []
         except Exception as e:
             logger.error(f"Erreur lors de la récupération des vidéos existantes: {e}")

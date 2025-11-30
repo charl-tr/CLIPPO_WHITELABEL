@@ -11,6 +11,7 @@ import os
 import subprocess
 import time
 from steps.base import supabase
+from shared.db import VIDEOS_TABLE_NAME
 
 def _ffmpeg_bin() -> str:
     env = os.environ.get("FFMPEG_BIN")
@@ -28,7 +29,7 @@ def update_progress(video_id: str, d):
         progress_str = d.get("_percent_str", "0%").strip().replace("%", "")
         try:
             progress = int(float(progress_str))
-            supabase.table("videos_Ovirank").update({"audio_progress": progress}).eq("id", video_id).execute()
+            supabase.table(VIDEOS_TABLE_NAME).update({"audio_progress": progress}).eq("id", video_id).execute()
             
             # Mettre à jour le heartbeat pendant le téléchargement
             try:
@@ -54,14 +55,14 @@ def run(video_id: str, url: str, tmp_dir: Path) -> Path:
         if is_cancelled(video_id, "download"):
             print(f"[DEBUG] Download cancelled for {video_id} before start")
             clear_cancellation(video_id, "download")
-            supabase.table("videos_Ovirank").update({
+            supabase.table(VIDEOS_TABLE_NAME).update({
                 "audio_status": "NEW",
                 "global_status": "NEW"
             }).eq("id", video_id).execute()
             raise InterruptedError("Download cancelled by user")
 
         # Update database to indicate download start
-        supabase.table("videos_Ovirank").update({
+        supabase.table(VIDEOS_TABLE_NAME).update({
             "global_status": "RUNNING",
             "audio_status": "RUNNING",
             "global_progress": 0,
@@ -89,7 +90,7 @@ def run(video_id: str, url: str, tmp_dir: Path) -> Path:
             if file_size > 0:
                 # Mettre à jour la DB pour indiquer que le download est COMPLETE
                 try:
-                    supabase.table("videos_Ovirank").update({
+                    supabase.table(VIDEOS_TABLE_NAME).update({
                         "audio_status": "COMPLETE",
                         "audio_progress": 100,
                     }).eq("id", video_id).execute()
@@ -222,7 +223,7 @@ def run(video_id: str, url: str, tmp_dir: Path) -> Path:
         
         print(f"[DEBUG] Updating database IMMEDIATELY for video_id: {video_id} - audio_status = COMPLETE")
         try:
-            result = supabase.table("videos_Ovirank").update({
+            result = supabase.table(VIDEOS_TABLE_NAME).update({
                 "audio_status": "COMPLETE",
                 "audio_progress": 100,
                 # Ne pas toucher à global_status ni global_progress ici
@@ -230,7 +231,7 @@ def run(video_id: str, url: str, tmp_dir: Path) -> Path:
             }).eq("id", video_id).execute()
             
             # Vérifier que la mise à jour a bien été effectuée
-            verify_response = supabase.table("videos_Ovirank").select("audio_status, audio_progress").eq("id", video_id).single().execute()
+            verify_response = supabase.table(VIDEOS_TABLE_NAME).select("audio_status, audio_progress").eq("id", video_id).single().execute()
             if verify_response.data:
                 verified_status = verify_response.data.get("audio_status")
                 verified_progress = verify_response.data.get("audio_progress")
@@ -240,7 +241,7 @@ def run(video_id: str, url: str, tmp_dir: Path) -> Path:
                     print(f"[ERROR] ❌ Database update FAILED. Expected COMPLETE/100, got {verified_status}/{verified_progress}")
                     # Réessayer une fois
                     print(f"[DEBUG] Retrying database update...")
-                    supabase.table("videos_Ovirank").update({
+                    supabase.table(VIDEOS_TABLE_NAME).update({
                         "audio_status": "COMPLETE",
                         "audio_progress": 100,
                     }).eq("id", video_id).execute()
@@ -252,7 +253,7 @@ def run(video_id: str, url: str, tmp_dir: Path) -> Path:
             # Réessayer une fois en cas d'erreur
             try:
                 print(f"[DEBUG] Retrying database update after error...")
-                supabase.table("videos_Ovirank").update({
+                supabase.table(VIDEOS_TABLE_NAME).update({
                     "audio_status": "COMPLETE",
                     "audio_progress": 100,
                 }).eq("id", video_id).execute()
@@ -265,7 +266,7 @@ def run(video_id: str, url: str, tmp_dir: Path) -> Path:
             print(f"[DEBUG] Download complete, checking if ASR should be launched automatically for {video_id}")
             try:
                 # Vérifier l'état actuel de l'ASR
-                video_response = supabase.table("videos_Ovirank").select("asr_status, diar_needed").eq("id", video_id).single().execute()
+                video_response = supabase.table(VIDEOS_TABLE_NAME).select("asr_status, diar_needed").eq("id", video_id).single().execute()
                 if video_response.data:
                     asr_status = video_response.data.get("asr_status", "NEW")
                     # Si ASR n'est pas déjà COMPLETE ou RUNNING, le lancer automatiquement
@@ -305,7 +306,7 @@ def run(video_id: str, url: str, tmp_dir: Path) -> Path:
             pass
         
         # Update database in case of error
-        supabase.table("videos_Ovirank").update({
+        supabase.table(VIDEOS_TABLE_NAME).update({
             "global_status": "ERROR",
             "audio_status": "ERROR",
             "last_error": str(e)

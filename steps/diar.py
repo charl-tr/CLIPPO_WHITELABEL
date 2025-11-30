@@ -18,8 +18,10 @@ sys.path.append(str(ROOT_DIR))
 # --- DB helper (comme pour l'ASR) ---
 try:
     from steps.base import supabase
+    from shared.db import VIDEOS_TABLE_NAME
 except Exception:
     supabase = None  # permettra de logguer proprement si non dispo
+    VIDEOS_TABLE_NAME = None
 
 def update_progress_in_db(video_id: str, progress_data: dict):
     """
@@ -30,7 +32,7 @@ def update_progress_in_db(video_id: str, progress_data: dict):
         logging.warning("[DIAR] Supabase client not available; skipping DB update.")
         return
     try:
-        supabase.table("videos_Ovirank").update(progress_data).eq("id", video_id).execute()
+        supabase.table(VIDEOS_TABLE_NAME).update(progress_data).eq("id", video_id).execute()
         logging.info(f"[DIAR] DB updated: {progress_data}")
     except Exception as e:
         logging.warning(f"[DIAR] Failed to update DB: {e}")
@@ -80,7 +82,7 @@ def fetch_diar_flag(video_id: str) -> bool:
     try:
         # Récupération stricte de la colonne diar_needed
         sel = "id, diar_needed"
-        resp = supabase.table("videos_Ovirank").select(sel).eq("id", video_id).limit(1).execute()
+        resp = supabase.table(VIDEOS_TABLE_NAME).select(sel).eq("id", video_id).limit(1).execute()
         rows = getattr(resp, "data", None) or getattr(resp, "json", None) or []
         if not rows:
             logging.info(f"[DIAR] No video row found for id={video_id}; assuming diar_needed=False.")

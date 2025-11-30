@@ -163,7 +163,7 @@
             try {
                 // D'abord, rafraîchir les statuts en comparant fichiers/DB
                 try {
-                    const refreshResponse = await fetch(`${API_BASE_URL}/refresh-status`, { method: 'POST' });
+                    const refreshResponse = await fetch(`${API_BASE_URL}/videos/refresh-status`, { method: 'POST' });
                     const refreshData = await refreshResponse.json();
                     console.log('Refresh-status:', refreshData);
                 } catch (e) {
