@@ -1,0 +1,74 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+.Python
+*.egg-info/
+dist/
+build/
+*.egg
+
+# Environnements virtuels
+whisperx_env/
+venv/
+env/
+ENV/
+.venv/
+
+# Secrets et tokens
+.env
+.env.local
+.env.*
+!.env.example
+*.json
+!package.json
+!package-lock.json
+token.json
+youtube_token.json
+cookies.txt
+secrets/
+*.key
+*.pem
+*.cert
+
+# Logs
+*.log
+logs/
+server.log
+
+# Données temporaires et locales
+data/tmp/
+dataOvirank/tmp/
+dataOvirank/uploaded/
+dataOvirank/transcripts/
+dataOvirank/locks/
+*.wav
+*.part
+*.rttm.part
+*.rttm
+
+# IDE
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Base de données locale
+*.sqlite
+*.sqlite3
+*.db
+
+# ChromaDB et données vectorielles
+data/chromadb/
+dataOvirank/chromadb/
+
+# Fichiers de backup
+*.bak
+*.backup
+

@@ -1,0 +1,191 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Test RAG Pipeline</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <style>
+        .step-box {
+            border: 1px solid #e5e7eb;
+            border-radius: 8px;
+            padding: 16px;
+            margin-bottom: 16px;
+            background: #f9fafb;
+        }
+        .step-title {
+            font-weight: 600;
+            color: #1f2937;
+            margin-bottom: 8px;
+        }
+        .step-duration {
+            color: #6b7280;
+            font-size: 12px;
+        }
+        .json-view {
+            background: #1f2937;
+            color: #f9fafb;
+            padding: 12px;
+            border-radius: 4px;
+            font-family: monospace;
+            font-size: 12px;
+            overflow-x: auto;
+            max-height: 300px;
+            overflow-y: auto;
+        }
+        .kept { color: #10b981; }
+        .rejected { color: #ef4444; }
+    </style>
+</head>
+<body class="bg-gray-50 p-8">
+    <div class="max-w-6xl mx-auto">
+        <h1 class="text-3xl font-bold mb-8">🧪 Test RAG Pipeline</h1>
+        
+        <!-- Formulaire de test -->
+        <div class="bg-white rounded-lg shadow p-6 mb-8">
+            <h2 class="text-xl font-semibold mb-4">Test Pipeline Complet</h2>
+            <div class="flex gap-4">
+                <input 
+                    type="text" 
+                    id="test-query" 
+                    placeholder="Ex: comment optimiser mon SEO ?"
+                    class="flex-1 px-4 py-2 border rounded-lg"
+                />
+                <button 
+                    onclick="testPipeline()"
+                    class="px-6 py-2 bg-blue-600 text-white rounded-lg hover:bg-blue-700"
+                >
+                    Tester Pipeline
+                </button>
+            </div>
+            <div class="mt-4">
+                <label class="flex items-center gap-2">
+                    <input type="checkbox" id="show-intermediate" checked>
+                    <span>Afficher résultats intermédiaires</span>
+                </label>
+            </div>
+        </div>
+        
+        <!-- Résultats -->
+        <div id="results" class="space-y-4"></div>
+    </div>
+    
+    <script>
+        async function testPipeline() {
+            const query = document.getElementById('test-query').value;
+            const showIntermediate = document.getElementById('show-intermediate').checked;
+            
+            if (!query) {
+                alert('Entrez une question');
+                return;
+            }
+            
+            const resultsDiv = document.getElementById('results');
+            resultsDiv.innerHTML = '<div class="text-center py-8">⏳ Test en cours...</div>';
+            
+            try {
+                const response = await fetch('http://localhost:8000/api/test/pipeline', {
+                    method: 'POST',
+                    headers: {'Content-Type': 'application/json'},
+                    body: JSON.stringify({
+                        query: query,
+                        show_intermediate: showIntermediate
+                    })
+                });
+                
+                const data = await response.json();
+                displayResults(data);
+                
+            } catch (error) {
+                resultsDiv.innerHTML = `<div class="text-red-600">Erreur: ${error.message}</div>`;
+            }
+        }
+        
+        function displayResults(data) {
+            const resultsDiv = document.getElementById('results');
+            
+            if (data.error) {
+                resultsDiv.innerHTML = `
+                    <div class="bg-red-50 border border-red-200 rounded-lg p-4">
+                        <h3 class="font-semibold text-red-800">Erreur</h3>
+                        <pre class="mt-2 text-sm">${data.error}</pre>
+                    </div>
+                `;
+                return;
+            }
+            
+            let html = `
+                <div class="bg-white rounded-lg shadow p-6">
+                    <h2 class="text-2xl font-bold mb-4">Résultats du Pipeline</h2>
+                    <div class="mb-4">
+                        <span class="font-semibold">Question:</span> ${data.query}
+                    </div>
+                    <div class="mb-4">
+                        <span class="font-semibold">Durée totale:</span> ${data.total_duration_ms}ms
+                    </div>
+            `;
+            
+            if (data.summary) {
+                html += `
+                    <div class="bg-blue-50 border border-blue-200 rounded-lg p-4 mb-4">
+                        <h3 class="font-semibold mb-2">Résumé</h3>
+                        <ul class="space-y-1 text-sm">
+                            <li>Passages trouvés: ${data.summary.passages_found}</li>
+                            <li>Après rerank: ${data.summary.after_rerank}</li>
+                            <li>Après validation: ${data.summary.after_validate}</li>
+                            <li>Sources finales: ${data.summary.final_sources}</li>
+                        </ul>
+                    </div>
+                `;
+            }
+            
+            // Afficher chaque étape
+            if (data.steps) {
+                for (const [stepName, stepData] of Object.entries(data.steps)) {
+                    html += `
+                        <div class="step-box">
+                            <div class="step-title">${stepName.toUpperCase()}</div>
+                            <div class="step-duration">${stepData.duration_ms || 0}ms</div>
+                            <div class="mt-2">
+                                <pre class="json-view">${JSON.stringify(stepData, null, 2)}</pre>
+                            </div>
+                        </div>
+                    `;
+                }
+            }
+            
+            // Sources finales
+            if (data.final_sources && data.final_sources.length > 0) {
+                html += `
+                    <div class="step-box">
+                        <div class="step-title">SOURCES FINALES</div>
+                        <div class="mt-2 space-y-2">
+                `;
+                
+                data.final_sources.forEach(source => {
+                    html += `
+                        <div class="bg-white border rounded p-3">
+                            <div class="font-semibold">[${source.index}] ${source.metadata.title || 'Sans titre'}</div>
+                            <div class="text-sm text-gray-600 mt-1">${source.text_excerpt}</div>
+                            <div class="text-xs text-gray-500 mt-1">Score: ${source.score} | Timestamp: ${source.timestamp}s</div>
+                        </div>
+                    `;
+                });
+                
+                html += `</div></div>`;
+            }
+            
+            html += `</div>`;
+            resultsDiv.innerHTML = html;
+        }
+        
+        // Test rapide au chargement
+        document.getElementById('test-query').addEventListener('keypress', (e) => {
+            if (e.key === 'Enter') {
+                testPipeline();
+            }
+        });
+    </script>
+</body>
+</html>
+

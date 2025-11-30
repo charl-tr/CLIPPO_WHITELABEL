@@ -1,0 +1,65 @@
+# ============================================
+# CLIPPO - Configuration White Label
+# ============================================
+# Copiez ce contenu dans un fichier .env à la racine du projet
+
+# ========== SUPABASE (OBLIGATOIRE) ==========
+SUPABASE_URL=https://votre-projet.supabase.co
+SUPABASE_SERVICE_ROLE_KEY=votre-cle-service-role
+
+# ========== BRANDING (OPTIONNEL) ==========
+# Si non défini, les valeurs par défaut "CLIPPO" seront utilisées
+
+# Nom de l'application (utilisé dans les titres, headers, etc.)
+BRANDING_APP_NAME=CLIPPO
+
+# Nom complet de l'entreprise/organisation
+BRANDING_COMPANY_NAME=CLIPPO
+
+# Tagline/slogan (sous-titre)
+BRANDING_TAGLINE=Assistant intelligent
+
+# Description de l'application
+BRANDING_DESCRIPTION=Transformez vos vidéos YouTube en base de connaissances intelligente
+
+# Couleur primaire (format hex: #007AFF)
+BRANDING_PRIMARY_COLOR=#007AFF
+
+# Couleur primaire foncée (pour hover states, etc.)
+BRANDING_PRIMARY_COLOR_DARK=#0051D5
+
+# Couleur primaire claire (pour backgrounds, format rgba ou hex)
+BRANDING_PRIMARY_COLOR_LIGHT=rgba(0, 122, 255, 0.1)
+
+# URL du logo (peut être un chemin relatif ou une URL complète)
+# Exemple: /static/logo.png ou https://example.com/logo.png
+BRANDING_LOGO_URL=
+
+# Texte du logo si pas d'image (utilisé comme fallback)
+BRANDING_LOGO_TEXT=CLIPPO
+
+# URL du favicon
+BRANDING_FAVICON_URL=
+
+# Langue par défaut (fr, en, etc.)
+BRANDING_DEFAULT_LANGUAGE=fr
+
+# Timezone par défaut
+BRANDING_DEFAULT_TIMEZONE=Europe/Paris
+
+# ========== BASE DE DONNÉES ==========
+# Ces valeurs sont générées automatiquement à partir de BRANDING_APP_NAME
+# mais peuvent être surchargées si nécessaire
+
+# Nom de la table des vidéos dans Supabase
+# Par défaut: videos_{APP_NAME en minuscules}
+VIDEOS_TABLE_NAME=
+
+# Répertoire de données (pour stockage local)
+# Par défaut: data{APP_NAME sans espaces}
+DATA_DIR=
+
+# ========== AUTRES CONFIGURATIONS ==========
+# Niveau de logging (DEBUG, INFO, WARNING, ERROR)
+LOG_LEVEL=INFO
+

@@ -1,0 +1,2308 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title data-branding="title">CLIPPO Knowledge - Knowledge pipeline vidéo</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <script src="/static/branding.js"></script>
+    <style>
+        :root {
+            --bordeaux: #2663EB;
+            --bordeaux-dark: #1E4FC7;
+        }
+        .bg-bordeaux { background-color: var(--bordeaux); }
+        .bg-bordeaux-dark { background-color: var(--bordeaux-dark); }
+        .text-bordeaux { color: var(--bordeaux); }
+        .border-bordeaux { border-color: var(--bordeaux); }
+        .hover\:bg-bordeaux-dark:hover { background-color: var(--bordeaux-dark); }
+        
+        @keyframes slide-in {
+            from {
+                transform: translateX(100%);
+                opacity: 0;
+            }
+            to {
+                transform: translateX(0);
+                opacity: 1;
+            }
+        }
+        .animate-slide-in {
+            animation: slide-in 0.3s ease-out;
+        }
+        
+        @keyframes pulse {
+            0%, 100% {
+                opacity: 1;
+            }
+            50% {
+                opacity: 0.5;
+            }
+        }
+        .animate-pulse {
+            animation: pulse 2s cubic-bezier(0.4, 0, 0.6, 1) infinite;
+        }
+        
+        .line-clamp-2 {
+            display: -webkit-box;
+            -webkit-line-clamp: 2;
+            line-clamp: 2;
+            -webkit-box-orient: vertical;
+            overflow: hidden;
+        }
+        
+        /* Hover sur les lignes avec colonnes sticky */
+        tbody tr:hover td.sticky-left,
+        tbody tr:hover td.sticky-right {
+            background-color: rgb(249 250 251) !important;
+        }
+    </style>
+</head>
+<body class="bg-white antialiased">
+    <div id="app"></div>
+
+    <script>
+        const API_BASE_URL = 'http://localhost:8000';
+
+        // Composants
+        const StatusBadge = ({ status }) => {
+            const statusMap = {
+                'NEW': { text: 'Nouveau', class: 'bg-gray-100 text-gray-800' },
+                'RUNNING': { text: 'En cours', class: 'bg-blue-100 text-blue-800' },
+                'COMPLETE': { text: 'Terminé', class: 'bg-green-100 text-green-800' },
+                'ERROR': { text: 'Erreur', class: 'bg-red-100 text-red-800' },
+                'SKIPPED': { text: '-', class: 'text-gray-400' }
+            };
+            const s = statusMap[status] || statusMap['NEW'];
+            return `<span class="px-2 py-1 rounded-full text-xs font-medium ${s.class}">${s.text}</span>`;
+        };
+
+        const StepIndicator = ({ status, progress, label, error }) => {
+            if (status === 'COMPLETE') {
+                return `
+                    <div class="flex items-center justify-center">
+                        <svg class="w-5 h-5 text-[#2663EB]" fill="none" stroke="currentColor" viewBox="0 0 24 24" stroke-width="3">
+                            <path stroke-linecap="round" stroke-linejoin="round" d="M5 13l4 4L19 7" />
+                        </svg>
+                    </div>
+                `;
+            }
+            if (status === 'RUNNING') {
+                const text = label === 'ASR' ? `RUNNING (${progress || 0}%)` :
+                            label === 'Audio' ? 'Download...' :
+                            label === 'Fusion' ? 'Merging...' : 'Running...';
+                return `<span class="text-sm text-blue-600 font-medium">${text}</span>`;
+            }
+            if (status === 'ERROR') {
+                const errorText = error ? (error.length > 50 ? error.substring(0, 50) + '...' : error) : 'Erreur inconnue';
+                return `<span class="text-sm text-red-600 font-medium cursor-help" title="${error || 'Erreur'}">⚠️ Error</span>`;
+            }
+            if (status === 'SKIPPED') {
+                return `<span class="text-sm text-gray-400">-</span>`;
+            }
+            return `<span class="text-sm text-gray-400">Nouveau</span>`;
+        };
+
+        const ProgressBar = ({ progress }) => {
+            // Animation fluide avec easing
+            const progressValue = Math.min(100, Math.max(0, progress || 0));
+            return `
+                <div class="flex items-center gap-2">
+                    <div class="flex-1 bg-gray-200 rounded-full h-2 overflow-hidden">
+                        <div class="bg-gradient-to-r from-[#2663EB] via-[#4EA0FF] to-[#5FE4FF] h-2 rounded-full transition-all duration-500 ease-out relative" 
+                             style="width: ${progressValue}%">
+                            <div class="absolute inset-0 bg-gradient-to-r from-transparent via-white to-transparent opacity-30 animate-pulse"></div>
+                        </div>
+                    </div>
+                    <span class="text-xs font-medium text-gray-600 w-10 text-right">${progressValue}%</span>
+                </div>
+            `;
+        };
+
+        // État de l'application
+        const state = {
+            videos: [],
+            errors: [],
+            loading: true,
+            searchQuery: '',
+            statusFilter: 'all',
+            viewMode: localStorage.getItem('studio_viewMode') || 'table', // 'table' ou 'cards'
+            showAddModal: false,
+            bulkModal: {
+                open: false,
+                channelUrl: '',
+                maxVideos: 20,
+                excludeShorts: true,
+                excludeLives: true,
+                diarNeeded: false,
+                analyzing: false,
+                preview: null,
+                error: null,
+                importing: false,
+                selectedVideoIds: new Set()
+            }
+        };
+        
+        // Fonction de refresh avec feedback
+        const handleRefresh = async () => {
+            const button = document.getElementById('refresh-button');
+            const icon = document.getElementById('refresh-icon');
+            const text = document.getElementById('refresh-text');
+            
+            if (!button || !icon || !text) {
+                // Si les éléments n'existent pas encore, utiliser fetchVideos directement
+                await fetchVideos();
+                return;
+            }
+            
+            // Désactiver le bouton et afficher un feedback
+            button.disabled = true;
+            icon.classList.add('animate-spin');
+            text.textContent = 'Actualisation...';
+            
+            try {
+                // D'abord, rafraîchir les statuts en comparant fichiers/DB
+                try {
+                    const refreshResponse = await fetch(`${API_BASE_URL}/refresh-status`, { method: 'POST' });
+                    const refreshData = await refreshResponse.json();
+                    console.log('Refresh-status:', refreshData);
+                } catch (e) {
+                    console.warn('Refresh-status failed:', e);
+                }
+                
+                // Ensuite, récupérer les vidéos
+                await fetchVideos();
+                
+                // Afficher une notification de succès
+                showNotification('Statuts actualisés avec succès', 'success');
+            } catch (error) {
+                console.error('Erreur lors de l\'actualisation:', error);
+                showNotification('Erreur lors de l\'actualisation', 'error');
+            } finally {
+                // Réactiver le bouton après un court délai
+                setTimeout(() => {
+                    button.disabled = false;
+                    icon.classList.remove('animate-spin');
+                    text.textContent = 'Actualiser';
+                }, 500);
+            }
+        };
+
+        // Fonctions API
+        const fetchVideos = async () => {
+            try {
+                // Utiliser /videos qui retourne toutes les données nécessaires
+                let response = await fetch(`${API_BASE_URL}/videos`);
+                let data = await response.json();
+                
+                // Si erreur, essayer /videos/simple
+                if (data.error || data.detail) {
+                    response = await fetch(`${API_BASE_URL}/videos/simple`);
+                    data = await response.json();
+                }
+                
+                // Si encore erreur, essayer /videos/status
+                if (data.error || data.detail) {
+                    response = await fetch(`${API_BASE_URL}/videos/status`);
+                    data = await response.json();
+                }
+                
+                if (data.videos) {
+                    state.videos = data.videos;
+                    state.errors = data.videos.filter(v => 
+                        v.global_status === 'ERROR' || 
+                        v.asr_status === 'ERROR' || 
+                        v.diar_status === 'ERROR' || 
+                        v.merge_status === 'ERROR'
+                    );
+                    
+                    // Démarrer le tracking SSE pour les vidéos en cours
+                    data.videos.forEach(video => {
+                        const isRunning = video.global_status === 'RUNNING' || 
+                                         video.asr_status === 'RUNNING' || 
+                                         video.diar_status === 'RUNNING' ||
+                                         video.merge_status === 'RUNNING';
+                        
+                        if (isRunning) {
+                            startSSETracking(video.id);
+                        } else {
+                            // Arrêter le tracking si la vidéo n'est plus en cours
+                            stopSSETracking(video.id);
+                        }
+                    });
+                } else if (data.error || data.detail) {
+                    console.error('Erreur API:', data.error || data.detail);
+                    state.videos = [];
+                }
+            } catch (error) {
+                console.error('Erreur:', error);
+                state.videos = [];
+            } finally {
+                state.loading = false;
+                render();
+            }
+        };
+
+        // Système de notifications
+        const showNotification = (message, type = 'info') => {
+            const notification = document.createElement('div');
+            const bgColor = type === 'success' ? 'bg-green-500' : type === 'error' ? 'bg-red-500' : type === 'warning' ? 'bg-orange-500' : 'bg-blue-500';
+            notification.className = `fixed top-4 right-4 ${bgColor} text-white px-6 py-3 rounded-lg shadow-lg z-50 flex items-center gap-2 animate-slide-in`;
+            notification.innerHTML = `
+                <span>${message}</span>
+                <button onclick="this.parentElement.remove()" class="ml-2 hover:opacity-75">×</button>
+            `;
+            document.body.appendChild(notification);
+            setTimeout(() => notification.remove(), 5000);
+        };
+
+        const startProcessing = async (videoId) => {
+            try {
+                const videoIndex = state.videos.findIndex(v => v.id === videoId);
+                const video = videoIndex !== -1 ? state.videos[videoIndex] : null;
+                
+                if (!video) {
+                    showNotification('Vidéo non trouvée', 'error');
+                    return;
+                }
+                
+                // Vérifier si vraiment en cours (vérifier les statuts réels des steps, pas juste global_status)
+                const isRunning = video.asr_status === 'RUNNING' || 
+                                 video.diar_status === 'RUNNING' ||
+                                 video.merge_status === 'RUNNING' ||
+                                 video.audio_status === 'RUNNING';
+                
+                if (isRunning) {
+                    showNotification('Traitement déjà en cours', 'warning');
+                    return;
+                }
+                
+                // Feedback visuel immédiat
+                if (videoIndex !== -1) {
+                    state.videos[videoIndex] = {
+                        ...state.videos[videoIndex],
+                        global_status: 'RUNNING',
+                        asr_status: video.asr_status === 'NEW' ? 'RUNNING' : video.asr_status,
+                        asr_progress: video.asr_status === 'NEW' ? 0 : video.asr_progress
+                    };
+                    render();
+                }
+                
+                showNotification('Lancement du traitement...', 'info');
+                
+                // Lancer le traitement
+                const response = await fetch(`${API_BASE_URL}/videos/smart-run/${videoId}`, { method: 'POST' });
+                const result = await response.json();
+                
+                // Afficher le résultat
+                if (result.status === 'launched' && result.steps_launched.length > 0) {
+                    showNotification(`✅ ${result.message}`, 'success');
+                    // Démarrer le tracking SSE immédiatement après le lancement
+                    startSSETracking(videoId);
+                } else if (result.status === 'error_detected') {
+                    // Erreurs détectées avec retry automatique
+                    let errorMsg = result.message;
+                    if (result.error_details) {
+                        const details = Object.entries(result.error_details).map(([step, err]) => `${step}: ${err}`).join('; ');
+                        errorMsg += ` | Détails: ${details}`;
+                    }
+                    showNotification(`⚠️ ${errorMsg}`, 'warning');
+                    // Démarrer le tracking pour voir le retry
+                    startSSETracking(videoId);
+                } else if (result.status === 'blocked') {
+                    // Étapes bloquées détectées
+                    showNotification(`⏸️ ${result.message}`, 'warning');
+                    if (result.blocked_steps && result.blocked_steps.length > 0) {
+                        setTimeout(() => {
+                            showNotification(`💡 Utilisez le bouton "Reset Step" pour réinitialiser: ${result.blocked_steps.join(', ')}`, 'info');
+                        }, 2000);
+                    }
+                } else if (result.status === 'already_running') {
+                    showNotification(`⏸️  ${result.message}`, 'warning');
+                    // Démarrer le tracking SSE même si déjà en cours (pour voir la progression)
+                    startSSETracking(videoId);
+                } else if (result.status === 'no_action_needed') {
+                    if (result.warnings && result.warnings.length > 0) {
+                        showNotification(`⚠️  ${result.warnings.join('; ')}`, 'warning');
+                    } else {
+                        showNotification(`ℹ️  ${result.message}`, 'info');
+                    }
+                } else if (result.status === 'already_complete') {
+                    showNotification('✅ Vidéo déjà entièrement traitée', 'success');
+                } else {
+                    showNotification(result.message || 'Traitement lancé', 'info');
+                    startSSETracking(videoId);
+                }
+                
+                // Afficher les warnings
+                if (result.warnings && result.warnings.length > 0) {
+                    result.warnings.forEach(warning => {
+                        setTimeout(() => showNotification(warning, 'warning'), 1000);
+                    });
+                }
+                
+                // Rafraîchir les données immédiatement
+                await fetchVideos();
+            } catch (error) {
+                console.error('Erreur lors du lancement:', error);
+                showNotification('Erreur lors du lancement du traitement', 'error');
+            }
+        };
+
+        const stopProcessing = async (videoId) => {
+            if (!confirm('Êtes-vous sûr de vouloir arrêter le traitement de cette vidéo ?')) {
+                return;
+            }
+            
+            try {
+                showNotification('Arrêt du traitement...', 'info');
+                
+                const response = await fetch(`${API_BASE_URL}/videos/${videoId}/stop`, { method: 'POST' });
+                
+                if (!response.ok) {
+                    const errorText = await response.text();
+                    throw new Error(`HTTP ${response.status}: ${errorText}`);
+                }
+                
+                const result = await response.json();
+                console.log('Stop result:', result);
+                
+                if (result.status === 'stopped') {
+                    showNotification(`✅ ${result.message || 'Traitement arrêté'}`, 'success');
+                    // Arrêter le tracking SSE pour cette vidéo
+                    stopSSETracking(videoId);
+                } else if (result.status === 'no_action') {
+                    showNotification(`ℹ️ ${result.message || 'Aucun traitement en cours'}`, 'info');
+                } else {
+                    showNotification(`ℹ️ ${result.message || 'Traitement arrêté'}`, 'info');
+                }
+                
+                // Rafraîchir les données immédiatement pour voir les changements
+                await fetchVideos();
+            } catch (error) {
+                console.error('Erreur lors de l\'arrêt:', error);
+                showNotification(`❌ Erreur: ${error.message || 'Erreur lors de l\'arrêt du traitement'}`, 'error');
+            }
+        };
+
+        const refreshVideoMetadata = async (videoId, buttonElement) => {
+            if (!buttonElement) return;
+            
+            // Désactiver le bouton et afficher un spinner
+            const originalHTML = buttonElement.innerHTML;
+            buttonElement.disabled = true;
+            buttonElement.classList.add('opacity-50', 'cursor-not-allowed');
+            buttonElement.innerHTML = `
+                <svg class="w-5 h-5 animate-spin text-blue-600" fill="none" viewBox="0 0 24 24">
+                    <circle class="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="4"></circle>
+                    <path class="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z"></path>
+                </svg>
+            `;
+            
+            try {
+                const response = await fetch(`${API_BASE_URL}/videos/${videoId}/refresh`, {
+                    method: 'POST',
+                    headers: {
+                        'Content-Type': 'application/json'
+                    }
+                });
+                
+                let result;
+                try {
+                    result = await response.json();
+                } catch (jsonError) {
+                    throw new Error(`Erreur de parsing de la réponse: ${response.status} ${response.statusText}`);
+                }
+                
+                if (!response.ok) {
+                    const errorMsg = result.detail || result.error || result.message || `Erreur ${response.status}: ${response.statusText}`;
+                    throw new Error(errorMsg);
+                }
+                
+                // Vérifier si le résultat indique une erreur
+                if (result.success === false) {
+                    throw new Error(result.error || result.message || 'Erreur lors du refresh');
+                }
+                
+                // Récupérer le titre de la vidéo pour l'affichage
+                const videoTitle = result.video_title || result.title || videoId;
+                
+                // Afficher les résultats avec un modal si des changements sont détectés
+                if (result.changes && result.changes.length > 0) {
+                    // Des changements ont été détectés (remplacements) - afficher un modal détaillé
+                    showRefreshModal(result, videoTitle);
+                } else if (result.updated) {
+                    // Mise à jour mais pas de changements (remplissage de NULL) - toast simple
+                    showToast('Métadonnées mises à jour (remplissage de champs vides)', 'success');
+                } else {
+                    // Aucun changement - toast info
+                    showToast('Aucun changement détecté. Les métadonnées sont déjà à jour.', 'info');
+                }
+                
+                // Rafraîchir la liste des vidéos après un court délai pour laisser le temps de voir le feedback
+                setTimeout(async () => {
+                    await fetchVideos();
+                }, 300);
+                
+            } catch (error) {
+                console.error('Erreur lors du refresh:', error);
+                const errorMessage = error.message || error.toString() || 'Erreur inconnue lors du refresh';
+                showToast(`Erreur: ${errorMessage}`, 'error');
+            } finally {
+                // Réactiver le bouton
+                buttonElement.disabled = false;
+                buttonElement.classList.remove('opacity-50', 'cursor-not-allowed');
+                buttonElement.innerHTML = originalHTML;
+            }
+        };
+
+        // Fonctions pour afficher/masquer les infos vidéo au survol
+        window.showVideoInfo = function(button, videoId, duration, dateStr) {
+            const tooltip = button.parentElement.querySelector(`.video-info-tooltip-${videoId}`);
+            if (tooltip) {
+                tooltip.classList.remove('hidden');
+                tooltip.classList.add('block');
+            }
+        };
+
+        window.hideVideoInfo = function(button) {
+            const tooltip = button.parentElement.querySelector('[class*="video-info-tooltip"]');
+            if (tooltip) {
+                tooltip.classList.add('hidden');
+                tooltip.classList.remove('block');
+            }
+        };
+
+        // Fonction pour afficher un toast de notification
+        function showToast(message, type = 'success') {
+            const toast = document.createElement('div');
+            const bgColor = type === 'success' ? 'bg-green-500' : type === 'error' ? 'bg-red-500' : 'bg-blue-500';
+            const icon = type === 'success' ? '✓' : type === 'error' ? '✕' : 'ℹ';
+            
+            toast.className = `fixed top-4 right-4 ${bgColor} text-white px-6 py-4 rounded-lg shadow-xl z-50 flex items-center gap-3 animate-slide-in min-w-[300px]`;
+            toast.innerHTML = `
+                <div class="flex-shrink-0 w-6 h-6 rounded-full bg-white bg-opacity-20 flex items-center justify-center font-bold">${icon}</div>
+                <div class="flex-1">${message}</div>
+                <button onclick="this.parentElement.remove()" class="flex-shrink-0 text-white hover:text-gray-200">
+                    <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                        <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M6 18L18 6M6 6l12 12" />
+                    </svg>
+                </button>
+            `;
+            
+            document.body.appendChild(toast);
+            
+            // Auto-remove après 5 secondes
+            setTimeout(() => {
+                toast.style.opacity = '0';
+                toast.style.transform = 'translateX(100%)';
+                toast.style.transition = 'all 0.3s ease-out';
+                setTimeout(() => toast.remove(), 300);
+            }, 5000);
+        }
+
+        // Fonction pour afficher un modal de validation avec les changements
+        function showRefreshModal(result, videoTitle) {
+            const modal = document.createElement('div');
+            modal.className = 'fixed inset-0 bg-black bg-opacity-50 flex items-center justify-center z-50 p-4';
+            modal.onclick = (e) => {
+                if (e.target === modal) {
+                    modal.remove();
+                }
+            };
+            
+            const hasChanges = result.changes && result.changes.length > 0;
+            const changesList = hasChanges ? result.changes.map(change => {
+                // Parser le changement pour extraire le champ et les valeurs
+                const match = change.match(/^(.+?):\s*'(.+?)'\s*→\s*'(.+?)'$/);
+                if (match) {
+                    const [, field, oldValue, newValue] = match;
+                    return { field, oldValue, newValue };
+                }
+                return { field: change, oldValue: '', newValue: '' };
+            }) : [];
+            
+            modal.innerHTML = `
+                <div class="bg-white rounded-xl shadow-2xl max-w-lg w-full max-h-[90vh] overflow-hidden" onclick="event.stopPropagation()">
+                    <div class="bg-gradient-to-r from-blue-500 to-blue-600 px-6 py-4">
+                        <div class="flex items-center justify-between">
+                            <div class="flex items-center gap-3">
+                                <div class="w-10 h-10 rounded-full bg-white bg-opacity-20 flex items-center justify-center">
+                                    <svg class="w-6 h-6 text-white" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                                        <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15" />
+                                    </svg>
+                                </div>
+                                <div>
+                                    <h3 class="text-lg font-bold text-white">Métadonnées mises à jour</h3>
+                                    <p class="text-sm text-blue-100">${videoTitle}</p>
+                                </div>
+                            </div>
+                            <button onclick="this.closest('.fixed').remove()" class="text-white hover:text-gray-200 transition-colors">
+                                <svg class="w-6 h-6" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                                    <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M6 18L18 6M6 6l12 12" />
+                                </svg>
+                            </button>
+                        </div>
+                    </div>
+                    
+                    <div class="p-6 overflow-y-auto max-h-[calc(90vh-120px)]">
+                        ${hasChanges ? `
+                            <div class="mb-4">
+                                <div class="flex items-center gap-2 mb-3">
+                                    <div class="w-8 h-8 rounded-full bg-yellow-100 flex items-center justify-center">
+                                        <svg class="w-5 h-5 text-yellow-600" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                                            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 9v2m0 4h.01m-6.938 4h13.856c1.54 0 2.502-1.667 1.732-3L13.732 4c-.77-1.333-2.694-1.333-3.464 0L3.34 16c-.77 1.333.192 3 1.732 3z" />
+                                        </svg>
+                                    </div>
+                                    <h4 class="text-sm font-semibold text-gray-700">${changesList.length} changement${changesList.length > 1 ? 's' : ''} détecté${changesList.length > 1 ? 's' : ''}</h4>
+                                </div>
+                                
+                                <div class="space-y-3">
+                                    ${changesList.map(change => `
+                                        <div class="border border-gray-200 rounded-lg p-4 bg-gray-50">
+                                            <div class="flex items-center justify-between mb-2">
+                                                <span class="text-xs font-medium text-gray-600 uppercase tracking-wide">${change.field}</span>
+                                            </div>
+                                            <div class="flex items-center gap-3">
+                                                <div class="flex-1">
+                                                    <div class="text-xs text-gray-500 mb-1">Ancienne valeur</div>
+                                                    <div class="text-sm font-medium text-gray-700 bg-white px-3 py-2 rounded border border-red-200 line-through">${change.oldValue || '(vide)'}</div>
+                                                </div>
+                                                <div class="text-gray-400">
+                                                    <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                                                        <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M13 7l5 5m0 0l-5 5m5-5H6" />
+                                                    </svg>
+                                                </div>
+                                                <div class="flex-1">
+                                                    <div class="text-xs text-gray-500 mb-1">Nouvelle valeur</div>
+                                                    <div class="text-sm font-medium text-green-700 bg-green-50 px-3 py-2 rounded border border-green-200">${change.newValue}</div>
+                                                </div>
+                                            </div>
+                                        </div>
+                                    `).join('')}
+                                </div>
+                            </div>
+                        ` : result.updated ? `
+                            <div class="text-center py-8">
+                                <div class="w-16 h-16 rounded-full bg-green-100 flex items-center justify-center mx-auto mb-4">
+                                    <svg class="w-8 h-8 text-green-600" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                                        <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M5 13l4 4L19 7" />
+                                    </svg>
+                                </div>
+                                <h4 class="text-lg font-semibold text-gray-800 mb-2">Mise à jour réussie</h4>
+                                <p class="text-sm text-gray-600">Les champs vides ont été remplis avec les métadonnées de YouTube.</p>
+                            </div>
+                        ` : `
+                            <div class="text-center py-8">
+                                <div class="w-16 h-16 rounded-full bg-blue-100 flex items-center justify-center mx-auto mb-4">
+                                    <svg class="w-8 h-8 text-blue-600" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                                        <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M13 16h-1v-4h-1m1-4h.01M21 12a9 9 0 11-18 0 9 9 0 0118 0z" />
+                                    </svg>
+                                </div>
+                                <h4 class="text-lg font-semibold text-gray-800 mb-2">Aucun changement</h4>
+                                <p class="text-sm text-gray-600">Les métadonnées sont déjà à jour.</p>
+                            </div>
+                        `}
+                    </div>
+                    
+                    <div class="border-t border-gray-200 px-6 py-4 bg-gray-50 flex justify-end">
+                        <button 
+                            onclick="this.closest('.fixed').remove()"
+                            class="px-6 py-2 bg-blue-600 text-white rounded-lg hover:bg-blue-700 transition-colors font-medium"
+                        >
+                            Fermer
+                        </button>
+                    </div>
+                </div>
+            `;
+            
+            document.body.appendChild(modal);
+        }
+
+        const deleteVideo = async (videoId, videoTitle) => {
+            const title = videoTitle || videoId;
+            if (!confirm(`Êtes-vous sûr de vouloir supprimer "${title}" ?\n\nCette action supprimera la vidéo, tous ses fichiers et ne peut pas être annulée.`)) {
+                return;
+            }
+            
+            try {
+                showNotification('Suppression en cours...', 'info');
+                
+                // Arrêter d'abord le tracking SSE si actif
+                stopSSETracking(videoId);
+                
+                const response = await fetch(`${API_BASE_URL}/videos/${videoId}`, { 
+                    method: 'DELETE',
+                    headers: {
+                        'Content-Type': 'application/json'
+                    }
+                });
+                
+                if (!response.ok) {
+                    const errorText = await response.text();
+                    let errorDetail = errorText;
+                    try {
+                        const errorJson = JSON.parse(errorText);
+                        errorDetail = errorJson.detail || errorJson.message || errorText;
+                    } catch (e) {
+                        // Pas du JSON, utiliser le texte brut
+                    }
+                    throw new Error(`HTTP ${response.status}: ${errorDetail}`);
+                }
+                
+                const result = await response.json();
+                console.log('Delete result:', result);
+                
+                if (result.message) {
+                    showNotification(`✅ ${result.message}`, 'success');
+                } else {
+                    showNotification('✅ Vidéo supprimée avec succès', 'success');
+                }
+                
+                // Rafraîchir les données immédiatement
+                await fetchVideos();
+            } catch (error) {
+                console.error('Erreur lors de la suppression:', error);
+                showNotification(`❌ Erreur: ${error.message || 'Erreur lors de la suppression de la vidéo'}`, 'error');
+            }
+        };
+
+        const addVideo = async (url) => {
+            try {
+                await fetch(`${API_BASE_URL}/videos/process/`, {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ url })
+                });
+                state.showAddModal = false;
+                fetchVideos();
+            } catch (error) {
+                console.error('Erreur:', error);
+            }
+        };
+
+        // ----------- Bulk import depuis une chaîne -----------
+        const openBulkImportModal = () => {
+            state.bulkModal = {
+                open: true,
+                channelUrl: '',
+                maxVideos: 20,
+                excludeShorts: true,
+                excludeLives: true,
+                diarNeeded: false,
+                analyzing: false,
+                preview: null,
+                error: null,
+                importing: false,
+                selectedVideoIds: new Set()
+            };
+            render();
+        };
+
+        const closeBulkImportModal = () => {
+            state.bulkModal.open = false;
+            render();
+        };
+
+        const updateBulkField = (field, value) => {
+            state.bulkModal[field] = value;
+            render();
+        };
+
+        const analyzeChannelForBulk = async () => {
+            try {
+                const modal = state.bulkModal;
+                if (!modal.channelUrl) {
+                    showNotification('Merci de fournir une URL ou un handle de chaîne', 'warning');
+                    return;
+                }
+                modal.analyzing = true;
+                modal.error = null;
+                render();
+
+                const payload = {
+                    channel_url: modal.channelUrl,
+                    max_videos: Number(modal.maxVideos) || 20,
+                    exclude_shorts: modal.excludeShorts,
+                    exclude_lives: modal.excludeLives
+                };
+
+                const response = await fetch(`${API_BASE_URL}/channels-bulk/preview`, {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify(payload)
+                });
+                const data = await response.json();
+                if (!response.ok) {
+                    throw new Error(data.detail || 'Analyse impossible');
+                }
+
+                modal.preview = data;
+                modal.selectedVideoIds = new Set(data.new_videos.map((v) => v.video_id));
+                modal.analyzing = false;
+                render();
+            } catch (error) {
+                console.error(error);
+                state.bulkModal.analyzing = false;
+                state.bulkModal.error = error.message;
+                render();
+            }
+        };
+
+        const toggleBulkVideoSelection = (videoId) => {
+            const set = state.bulkModal.selectedVideoIds;
+            if (set.has(videoId)) {
+                set.delete(videoId);
+            } else {
+                set.add(videoId);
+            }
+            render();
+        };
+
+        const toggleSelectAllBulkVideos = () => {
+            const modal = state.bulkModal;
+            if (!modal.preview) return;
+            const total = modal.preview.new_videos.length;
+            if (modal.selectedVideoIds.size === total) {
+                modal.selectedVideoIds = new Set();
+            } else {
+                modal.selectedVideoIds = new Set(modal.preview.new_videos.map((v) => v.video_id));
+            }
+            render();
+        };
+
+        const startBulkImport = async () => {
+            try {
+                const modal = state.bulkModal;
+                if (!modal.preview) return;
+                const selected = modal.preview.new_videos.filter((v) => modal.selectedVideoIds.has(v.video_id));
+                if (selected.length === 0) {
+                    showNotification('Sélectionne au moins une vidéo à importer', 'warning');
+                    return;
+                }
+
+                console.log(`[BULK IMPORT] Début import de ${selected.length} vidéo(s)`);
+                console.log('[BULK IMPORT] Vidéos sélectionnées:', selected.map(v => ({ id: v.video_id, title: v.title })));
+
+                modal.importing = true;
+                modal.error = null;
+                render();
+
+                const response = await fetch(`${API_BASE_URL}/channels-bulk/import`, {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({
+                        videos: selected,
+                        diar_needed: modal.diarNeeded
+                    })
+                });
+                
+                const data = await response.json();
+                console.log('[BULK IMPORT] Réponse serveur:', data);
+                
+                if (!response.ok) {
+                    throw new Error(data.detail || 'Import impossible');
+                }
+
+                // Afficher un message détaillé
+                const addedCount = data.added ? data.added.length : 0;
+                const skippedCount = data.skipped ? data.skipped.length : 0;
+                
+                if (addedCount > 0) {
+                    showNotification(`${addedCount} vidéo(s) ajoutée(s) avec succès${skippedCount > 0 ? `, ${skippedCount} ignorée(s)` : ''}`, 'success');
+                } else if (skippedCount > 0) {
+                    const reasons = data.skipped.map(s => s.reason || 'Raison inconnue').join(', ');
+                    showNotification(`Aucune vidéo ajoutée. Raisons: ${reasons}`, 'warning');
+                } else {
+                    showNotification(data.summary || 'Import terminé', 'info');
+                }
+
+                modal.importing = false;
+                modal.open = false;
+                modal.preview = null;
+                modal.selectedVideoIds = new Set();
+                render();
+                
+                // Attendre un peu avant de rafraîchir pour laisser le temps à la DB
+                setTimeout(() => {
+                    fetchVideos();
+                }, 500);
+            } catch (error) {
+                console.error('[BULK IMPORT] Erreur:', error);
+                state.bulkModal.importing = false;
+                state.bulkModal.error = error.message;
+                showNotification(`Erreur lors de l'import: ${error.message}`, 'error');
+                render();
+            }
+        };
+
+        // Tracking SSE pour les vidéos en cours avec reconnection automatique
+        const videoSSEConnections = new Map();
+        const videoSSERetryCounts = new Map();
+        const MAX_RETRIES = 5;
+        const INITIAL_RETRY_DELAY = 1000; // 1 seconde
+        
+        const startSSETracking = (videoId, retryCount = 0) => {
+            // Ne pas créer plusieurs connexions pour la même vidéo (sauf si reconnect)
+            if (videoSSEConnections.has(videoId) && retryCount === 0) {
+                return;
+            }
+            
+            // Nettoyer l'ancienne connexion si elle existe
+            if (videoSSEConnections.has(videoId)) {
+                const oldEventSource = videoSSEConnections.get(videoId);
+                oldEventSource.close();
+            }
+            
+            const eventSource = new EventSource(`${API_BASE_URL}/progress/${videoId}`);
+            
+            eventSource.onmessage = (event) => {
+                try {
+                    // Ignorer les heartbeats (commentaires SSE)
+                    if (event.data.trim().startsWith(':')) {
+                        return;
+                    }
+                    
+                    const data = JSON.parse(event.data);
+                    
+                    // Réinitialiser le compteur de retry en cas de succès
+                    if (retryCount > 0) {
+                        videoSSERetryCounts.delete(videoId);
+                    }
+                    
+                    // Mettre à jour la vidéo dans le state
+                    const videoIndex = state.videos.findIndex(v => v.id === videoId);
+                    if (videoIndex !== -1) {
+                        const oldVideo = state.videos[videoIndex];
+                        state.videos[videoIndex] = { ...oldVideo, ...data };
+                        
+                        // Notifications pour les changements importants
+                        if (data.global_status === 'COMPLETE' && oldVideo.global_status !== 'COMPLETE') {
+                            showNotification(`✅ Vidéo ${data.title || videoId} terminée !`, 'success');
+                        } else if (data.global_status === 'ERROR' && oldVideo.global_status !== 'ERROR') {
+                            showNotification(`❌ Erreur sur ${data.title || videoId}: ${data.last_error || 'Erreur inconnue'}`, 'error');
+                        }
+                        
+                        render();
+                    }
+                    
+                    // Fermer si terminé
+                    if (data.global_status === 'COMPLETE' || data.global_status === 'ERROR') {
+                        eventSource.close();
+                        videoSSEConnections.delete(videoId);
+                        videoSSERetryCounts.delete(videoId);
+                    }
+                } catch (error) {
+                    console.error('Erreur SSE parsing:', error);
+                }
+            };
+            
+            eventSource.onerror = () => {
+                eventSource.close();
+                videoSSEConnections.delete(videoId);
+                
+                // Reconnection automatique avec backoff exponentiel
+                const currentRetryCount = videoSSERetryCounts.get(videoId) || 0;
+                
+                if (currentRetryCount < MAX_RETRIES) {
+                    const videoIndex = state.videos.findIndex(v => v.id === videoId);
+                    if (videoIndex !== -1) {
+                        const video = state.videos[videoIndex];
+                        // Seulement reconnecter si la vidéo est toujours en cours
+                        if (video.global_status === 'RUNNING' || 
+                            video.asr_status === 'RUNNING' || 
+                            video.diar_status === 'RUNNING' ||
+                            video.merge_status === 'RUNNING') {
+                            
+                            videoSSERetryCounts.set(videoId, currentRetryCount + 1);
+                            const delay = INITIAL_RETRY_DELAY * Math.pow(2, currentRetryCount);
+                            
+                            setTimeout(() => {
+                                startSSETracking(videoId, currentRetryCount + 1);
+                            }, delay);
+                        }
+                    }
+                } else {
+                    // Trop de tentatives, arrêter
+                    videoSSERetryCounts.delete(videoId);
+                    console.warn(`SSE tracking arrêté pour ${videoId} après ${MAX_RETRIES} tentatives`);
+                }
+            };
+            
+            videoSSEConnections.set(videoId, eventSource);
+        };
+        
+        const stopSSETracking = (videoId) => {
+            const eventSource = videoSSEConnections.get(videoId);
+            if (eventSource) {
+                eventSource.close();
+                videoSSEConnections.delete(videoId);
+            }
+        };
+        
+        // Rendu
+        const render = () => {
+            const bulkModal = state.bulkModal;
+            const selectedBulkCount = bulkModal.selectedVideoIds ? bulkModal.selectedVideoIds.size : 0;
+            const filteredVideos = state.videos.filter(video => {
+                // Filtrage par recherche
+                const matchesSearch = 
+                    !state.searchQuery || 
+                    video.title?.toLowerCase().includes(state.searchQuery.toLowerCase()) ||
+                    video.id?.toLowerCase().includes(state.searchQuery.toLowerCase());
+                
+                // Filtrage par statut - si "all" ou vide, on accepte tous les statuts
+                const matchesStatus = 
+                    !state.statusFilter || 
+                    state.statusFilter === 'all' || 
+                    (video.global_status || '').toUpperCase() === state.statusFilter.toUpperCase();
+                
+                return matchesSearch && matchesStatus;
+            });
+
+            const app = document.getElementById('app');
+            
+            // Sauvegarder le focus avant le render
+            const activeElement = document.activeElement;
+            const wasSearchFocused = activeElement && activeElement.id === 'search-input';
+            const searchValue = wasSearchFocused ? activeElement.value : state.searchQuery;
+            app.innerHTML = `
+                <!-- Header -->
+                <div class="border-b border-gray-200 bg-white sticky top-0 z-50">
+                    <div class="max-w-7xl mx-auto px-6 py-4">
+                        <div class="flex items-center justify-between">
+                            <a href="/chat.html" class="text-gray-600 hover:text-gray-900 flex items-center gap-2 transition-colors">
+                                <span>←</span>
+                                <span>Quitter le Studio</span>
+                            </a>
+                            
+                            <div class="flex-1 flex flex-col items-center gap-1">
+                                <h1 class="text-2xl font-bold text-gray-900" data-branding="app-name">CLIPPO Knowledge</h1>
+                                <span class="text-sm text-gray-500" data-branding="description">Knowledge hub centralisé pour suivre, enrichir et exploiter les vidéos</span>
+                            </div>
+                        </div>
+                    </div>
+                </div>
+
+                <!-- Controls -->
+                <div class="max-w-7xl mx-auto px-6 py-4">
+                    <div class="flex items-center gap-4 mb-4">
+                        <div class="flex-1 relative">
+                            <input
+                                id="search-input"
+                                type="text"
+                                placeholder="Rechercher par titre ou ID..."
+                                value="${state.searchQuery}"
+                                class="w-full pl-10 pr-4 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-bordeaux focus:border-transparent transition-all"
+                            />
+                            <svg class="absolute left-3 top-2.5 w-5 h-5 text-gray-400" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                                <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M21 21l-6-6m2-5a7 7 0 11-14 0 7 7 0 0114 0z" />
+                            </svg>
+                        </div>
+                        
+                        <!-- Bouton de bascule d'affichage -->
+                        <div class="flex items-center gap-2 border border-gray-300 rounded-lg overflow-hidden">
+                            <button
+                                onclick="state.viewMode = 'table'; localStorage.setItem('studio_viewMode', 'table'); render();"
+                                class="px-3 py-2 ${state.viewMode === 'table' ? 'bg-bordeaux text-white' : 'bg-white text-gray-600 hover:bg-gray-50'} transition-colors flex items-center gap-2"
+                                title="Vue tableau"
+                            >
+                                <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                                    <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M3 10h18M3 14h18m-9-4v8m-7 0h14a2 2 0 002-2V6a2 2 0 00-2-2H5a2 2 0 00-2 2v12a2 2 0 002 2z" />
+                                </svg>
+                                <span class="text-sm font-medium">Tableau</span>
+                            </button>
+                            <button
+                                onclick="state.viewMode = 'cards'; localStorage.setItem('studio_viewMode', 'cards'); render();"
+                                class="px-3 py-2 ${state.viewMode === 'cards' ? 'bg-bordeaux text-white' : 'bg-white text-gray-600 hover:bg-gray-50'} transition-colors flex items-center gap-2"
+                                title="Vue cartes"
+                            >
+                                <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                                    <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 6a2 2 0 012-2h2a2 2 0 012 2v2a2 2 0 01-2 2H6a2 2 0 01-2-2V6zM14 6a2 2 0 012-2h2a2 2 0 012 2v2a2 2 0 01-2 2h-2a2 2 0 01-2-2V6zM4 16a2 2 0 012-2h2a2 2 0 012 2v2a2 2 0 01-2 2H6a2 2 0 01-2-2v-2zM14 16a2 2 0 012-2h2a2 2 0 012 2v2a2 2 0 01-2 2h-2a2 2 0 01-2-2v-2z" />
+                                </svg>
+                                <span class="text-sm font-medium">Cartes</span>
+                            </button>
+                        </div>
+                        
+                        <select
+                            value="${state.statusFilter}"
+                            onchange="state.statusFilter = this.value; render();"
+                            class="px-4 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-bordeaux focus:border-transparent transition-all"
+                        >
+                            <option value="all">Tous les statuts</option>
+                            <option value="new">Nouveau</option>
+                            <option value="running">En cours</option>
+                            <option value="complete">Terminé</option>
+                            <option value="error">Erreur</option>
+                        </select>
+                        
+                        <button
+                            id="refresh-button"
+                            onclick="handleRefresh()"
+                            class="px-4 py-2 border border-gray-300 rounded-lg hover:bg-gray-50 flex items-center gap-2 transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
+                        >
+                            <svg id="refresh-icon" class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                                <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15" />
+                            </svg>
+                            <span id="refresh-text">Actualiser</span>
+                        </button>
+                        
+                        <button
+                            onclick="openBulkImportModal()"
+                            class="px-6 py-2 border border-gray-300 rounded-lg text-gray-700 hover:bg-gray-50 flex items-center gap-2 font-medium transition-colors"
+                        >
+                            <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                                <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M3 7h18M3 12h18M3 17h18M7 7v10" />
+                            </svg>
+                            Importer depuis une chaîne
+                        </button>
+                        
+                        <button
+                            onclick="state.showAddModal = true; render();"
+                            class="px-6 py-2 bg-bordeaux text-white rounded-lg hover:bg-bordeaux-dark flex items-center gap-2 font-medium shadow-sm transition-colors"
+                        >
+                            <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                                <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 4v16m8-8H4" />
+                            </svg>
+                            Ajouter une vidéo
+                        </button>
+                    </div>
+                </div>
+
+                <!-- Statistics Dashboard -->
+                ${(() => {
+                    const total = state.videos.length;
+                    const complete = state.videos.filter(v => v.global_status === 'COMPLETE').length;
+                    const running = state.videos.filter(v => v.global_status === 'RUNNING').length;
+                    const pending = state.videos.filter(v => v.global_status === 'NEW').length;
+                    const errors = state.videos.filter(v => v.global_status === 'ERROR').length;
+                    const completionRate = total > 0 ? Math.round((complete / total) * 100) : 0;
+                    
+                    return `
+                    <div class="max-w-7xl mx-auto px-6 mb-6">
+                        <div class="grid grid-cols-2 md:grid-cols-5 gap-4">
+                            <!-- Total -->
+                            <div class="bg-white rounded-xl p-5 border border-gray-200 shadow-sm">
+                                <div class="flex items-center gap-3 mb-3">
+                                    <div class="p-2 bg-gray-100 rounded-lg">
+                                        <svg class="w-5 h-5 text-gray-600" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                                            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 19v-6a2 2 0 00-2-2H5a2 2 0 00-2 2v6a2 2 0 002 2h2a2 2 0 002-2zm0 0V9a2 2 0 012-2h2a2 2 0 012 2v10m-6 0a2 2 0 002 2h2a2 2 0 002-2m0 0V5a2 2 0 012-2h2a2 2 0 012 2v14a2 2 0 01-2 2h-2a2 2 0 01-2-2z" />
+                                        </svg>
+                                    </div>
+                                    <div class="flex-1">
+                                        <div class="text-3xl font-bold text-gray-900">${total}</div>
+                                        <div class="text-sm text-gray-500 font-medium">Total</div>
+                                    </div>
+                                </div>
+                            </div>
+                            
+                            <!-- Terminées -->
+                            <div class="bg-white rounded-xl p-5 border border-green-200 shadow-sm">
+                                <div class="flex items-center gap-3 mb-3">
+                                    <div class="p-2 bg-green-50 rounded-lg">
+                                        <svg class="w-5 h-5 text-green-600" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                                            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 12l2 2 4-4m6 2a9 9 0 11-18 0 9 9 0 0118 0z" />
+                                        </svg>
+                                    </div>
+                                    <div class="flex-1">
+                                        <div class="text-3xl font-bold text-green-700">${complete}</div>
+                                        <div class="text-sm text-green-600 font-medium">Terminées</div>
+                                    </div>
+                                </div>
+                            </div>
+                            
+                            <!-- En cours -->
+                            <div class="bg-white rounded-xl p-5 border border-blue-200 shadow-sm">
+                                <div class="flex items-center gap-3 mb-3">
+                                    <div class="p-2 bg-blue-50 rounded-lg">
+                                        <svg class="w-5 h-5 text-blue-600" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                                            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M14.752 11.168l-3.197-2.132A1 1 0 0010 9.87v4.263a1 1 0 001.555.832l3.197-2.132a1 1 0 000-1.664z" />
+                                            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M21 12a9 9 0 11-18 0 9 9 0 0118 0z" />
+                                        </svg>
+                                    </div>
+                                    <div class="flex-1">
+                                        <div class="text-3xl font-bold text-blue-700">${running}</div>
+                                        <div class="text-sm text-blue-600 font-medium">En cours</div>
+                                    </div>
+                                </div>
+                            </div>
+                            
+                            <!-- Nouveau -->
+                            <div class="bg-white rounded-xl p-5 border border-gray-200 shadow-sm">
+                                <div class="flex items-center gap-3 mb-3">
+                                    <div class="p-2 bg-gray-50 rounded-lg">
+                                        <svg class="w-5 h-5 text-gray-500" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                                            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 6v6m0 0v6m0-6h6m-6 0H6" />
+                                        </svg>
+                                    </div>
+                                    <div class="flex-1">
+                                        <div class="text-3xl font-bold text-gray-700">${pending}</div>
+                                        <div class="text-sm text-gray-600 font-medium">Nouveau</div>
+                                    </div>
+                                </div>
+                            </div>
+                            
+                            <!-- Erreurs -->
+                            <div class="bg-white rounded-xl p-5 border border-red-200 shadow-sm">
+                                <div class="flex items-center gap-3 mb-3">
+                                    <div class="p-2 bg-red-50 rounded-lg">
+                                        <svg class="w-5 h-5 text-red-600" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                                            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 9v2m0 4h.01m-6.938 4h13.856c1.54 0 2.502-1.667 1.732-3L13.732 4c-.77-1.333-2.694-1.333-3.464 0L3.34 16c-.77 1.333.192 3 1.732 3z" />
+                                        </svg>
+                                    </div>
+                                    <div class="flex-1">
+                                        <div class="text-3xl font-bold text-red-700">${errors}</div>
+                                        <div class="text-sm text-red-600 font-medium">Erreurs</div>
+                                    </div>
+                                </div>
+                            </div>
+                        </div>
+                        
+                        <!-- Progress Bar globale -->
+                        ${total > 0 ? `
+                        <div class="mt-4 bg-white rounded-xl p-4 border border-gray-200 shadow-sm">
+                            <div class="flex items-center justify-between mb-3">
+                                <span class="text-sm font-semibold text-gray-700">Progression globale</span>
+                                <span class="text-sm font-bold text-gray-900">${completionRate}%</span>
+                            </div>
+                            <div class="w-full bg-gray-100 rounded-full h-2.5 overflow-hidden">
+                                <div class="bg-gradient-to-r from-green-500 to-green-400 h-2.5 rounded-full transition-all duration-500 ease-out" 
+                                     style="width: ${completionRate}%">
+                                </div>
+                            </div>
+                            <div class="flex items-center justify-between mt-2 text-xs text-gray-500">
+                                <span>${complete}/${total} terminées</span>
+                                <span>${running} en cours • ${pending} nouveau${pending > 1 ? 'x' : ''}</span>
+                            </div>
+                        </div>
+                        ` : ''}
+                    </div>
+                    `;
+                })()}
+
+                <!-- Errors Section -->
+                ${state.errors.length > 0 ? `
+                <div class="max-w-7xl mx-auto px-6 mb-4">
+                    <div class="bg-amber-50 border border-amber-200 rounded-lg p-4 shadow-sm">
+                        <div class="flex items-center gap-2 mb-3">
+                            <svg class="w-5 h-5 text-amber-600" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                                <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 9v2m0 4h.01m-6.938 4h13.856c1.54 0 2.502-1.667 1.732-3L13.732 4c-.77-1.333-2.694-1.333-3.464 0L3.34 16c-.77 1.333.192 3 1.732 3z" />
+                            </svg>
+                            <h3 class="font-semibold text-amber-900">
+                                ▲ Erreurs détectées (${state.errors.length})
+                            </h3>
+                        </div>
+                        
+                        <div class="space-y-2">
+                            ${state.errors.map(video => `
+                                <div class="flex items-center justify-between bg-white rounded p-3 border border-amber-200">
+                                    <div class="flex items-center gap-3 flex-1">
+                                        <span class="text-xs font-mono text-gray-600">${video.id}</span>
+                                        <span class="text-red-600 font-semibold">ERROR</span>
+                                        <span class="text-gray-700">${video.title || 'Titre non disponible'}</span>
+                                        ${video.last_error ? `<span class="text-xs text-gray-500 ml-2" title="${video.last_error}">⚠️ ${video.last_error.length > 60 ? video.last_error.substring(0, 60) + '...' : video.last_error}</span>` : ''}
+                                    </div>
+                                    
+                                    <div class="flex items-center gap-2">
+                                        <button onclick="startProcessing('${video.id}')" class="px-3 py-1 text-xs bg-blue-500 text-white rounded hover:bg-blue-600 transition-colors" title="Retry">
+                                            Retry
+                                        </button>
+                                        <button class="p-1 hover:bg-gray-100 rounded">
+                                            <svg class="w-4 h-4 text-gray-600" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                                                <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M15 12a3 3 0 11-6 0 3 3 0 016 0z" />
+                                                <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M2.458 12C3.732 7.943 7.523 5 12 5c4.478 0 8.268 2.943 9.542 7-1.274 4.057-5.064 7-9.542 7-4.477 0-8.268-2.943-9.542-7z" />
+                                            </svg>
+                                        </button>
+                                        <button onclick="startProcessing('${video.id}')" class="p-1 hover:bg-gray-100 rounded">
+                                            <svg class="w-4 h-4 text-gray-600" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                                                <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15" />
+                                            </svg>
+                                        </button>
+                                    </div>
+                                </div>
+                            `).join('')}
+                        </div>
+                    </div>
+                </div>
+                ` : ''}
+
+                <!-- Vue Cartes -->
+                ${state.viewMode === 'cards' ? `
+                <div class="max-w-7xl mx-auto px-6 pb-8">
+                    ${state.loading ? `
+                        <div class="flex items-center justify-center py-12">
+                            <svg class="animate-spin h-8 w-8 text-gray-400" fill="none" viewBox="0 0 24 24">
+                                <circle class="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="4"></circle>
+                                <path class="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z"></path>
+                            </svg>
+                            <span class="ml-3 text-gray-500">Chargement...</span>
+                        </div>
+                    ` : filteredVideos.length === 0 ? `
+                        <div class="text-center py-12 text-gray-500">
+                            <svg class="w-16 h-16 mx-auto mb-4 text-gray-300" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                                <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M15 10l4.553-2.276A1 1 0 0121 8.618v6.764a1 1 0 01-1.447.894L15 14M5 18h8a2 2 0 002-2V8a2 2 0 00-2-2H5a2 2 0 00-2 2v8a2 2 0 002 2z" />
+                            </svg>
+                            <p class="text-lg font-medium">Aucune vidéo trouvée</p>
+                        </div>
+                    ` : `
+                        <div class="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5 gap-4">
+                            ${filteredVideos.map(video => {
+                                const youtubeUrl = video.url || `https://www.youtube.com/watch?v=${video.id}`;
+                                const statusColor = video.global_status === 'COMPLETE' ? 'bg-green-100 text-green-800' :
+                                                    video.global_status === 'RUNNING' ? 'bg-blue-100 text-blue-800' :
+                                                    video.global_status === 'ERROR' ? 'bg-red-100 text-red-800' : 
+                                                    video.global_status === 'NEW' ? 'bg-gray-100 text-gray-800' : 'bg-gray-100 text-gray-800';
+                                
+                                // Compter les steps complétés
+                                const steps = [
+                                    { name: 'Audio', status: video.audio_status, progress: video.audio_progress },
+                                    { name: 'ASR', status: video.asr_status, progress: video.asr_progress },
+                                    { name: 'Diar', status: video.diar_status, progress: video.diar_progress },
+                                    { name: 'Fusion', status: video.merge_status, progress: video.merge_progress }
+                                ];
+                                const completedSteps = steps.filter(s => s.status === 'COMPLETE').length;
+                                const runningSteps = steps.filter(s => s.status === 'RUNNING').length;
+                                const errorSteps = steps.filter(s => s.status === 'ERROR').length;
+                                
+                                return `
+                                    <div class="group relative bg-white rounded-lg border border-gray-200 overflow-hidden shadow-sm hover:shadow-lg transition-all duration-200">
+                                        <!-- Thumbnail avec overlay -->
+                                        <div class="relative aspect-video bg-gray-200 overflow-hidden">
+                                            ${video.thumbnail_url ? `
+                                                <img src="${video.thumbnail_url}" alt="${video.title}" class="w-full h-full object-cover" />
+                                            ` : `
+                                                <div class="w-full h-full flex items-center justify-center text-gray-400 bg-gray-100">
+                                                    <svg class="w-12 h-12" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                                                        <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M15 10l4.553-2.276A1 1 0 0121 8.618v6.764a1 1 0 01-1.447.894L15 14M5 18h8a2 2 0 002-2V8a2 2 0 00-2-2H5a2 2 0 00-2 2v8a2 2 0 002 2z" />
+                                                    </svg>
+                                                </div>
+                                            `}
+                                            
+                                            <!-- Overlay avec boutons d'action -->
+                                            <div class="absolute inset-0 bg-black bg-opacity-0 group-hover:bg-opacity-40 transition-all duration-200 flex items-center justify-center gap-2">
+                                                <!-- Bouton Play -->
+                                                <button 
+                                                    onclick="event.stopPropagation(); startProcessing('${video.id}')"
+                                                    class="opacity-0 group-hover:opacity-100 transform scale-90 group-hover:scale-100 transition-all duration-200 p-3 bg-white bg-opacity-90 rounded-full hover:bg-opacity-100 shadow-lg"
+                                                    title="Lancer le traitement"
+                                                >
+                                                    <svg class="w-6 h-6 text-bordeaux" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                                                        <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M14.752 11.168l-3.197-2.132A1 1 0 0010 9.87v4.263a1 1 0 001.555.832l3.197-2.132a1 1 0 000-1.664z" />
+                                                        <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M21 12a9 9 0 11-18 0 9 9 0 0118 0z" />
+                                                    </svg>
+                                                </button>
+                                                
+                                                <!-- Bouton Refresh -->
+                                                <button 
+                                                    onclick="event.stopPropagation(); refreshVideoMetadata('${video.id}', this)"
+                                                    class="opacity-0 group-hover:opacity-100 transform scale-90 group-hover:scale-100 transition-all duration-200 p-3 bg-white bg-opacity-90 rounded-full hover:bg-opacity-100 shadow-lg refresh-btn-${video.id}"
+                                                    title="Rafraîchir les métadonnées"
+                                                >
+                                                    <svg class="w-6 h-6 text-blue-600" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                                                        <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15" />
+                                                    </svg>
+                                                </button>
+                                                
+                                                <!-- Lien YouTube -->
+                                                <a 
+                                                    href="${youtubeUrl}" 
+                                                    target="_blank"
+                                                    onclick="event.stopPropagation()"
+                                                    class="opacity-0 group-hover:opacity-100 transform scale-90 group-hover:scale-100 transition-all duration-200 p-3 bg-white bg-opacity-90 rounded-full hover:bg-opacity-100 shadow-lg"
+                                                    title="Ouvrir sur YouTube"
+                                                >
+                                                    <svg class="w-6 h-6 text-gray-700" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                                                        <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M10 6H6a2 2 0 00-2 2v10a2 2 0 002 2h10a2 2 0 002-2v-4M14 4h6m0 0v6m0-6L10 14" />
+                                                    </svg>
+                                                </a>
+                                            </div>
+                                            
+                                            <!-- Badge statut global -->
+                                            <div class="absolute top-2 left-2">
+                                                ${StatusBadge({ status: video.global_status })}
+                                            </div>
+                                            
+                                            <!-- Progress bar globale -->
+                                            ${video.global_progress !== undefined && video.global_progress > 0 ? `
+                                                <div class="absolute bottom-0 left-0 right-0 h-1 bg-gray-900 bg-opacity-30">
+                                                    <div class="h-full bg-blue-500 transition-all duration-300" style="width: ${video.global_progress}%"></div>
+                                                </div>
+                                            ` : ''}
+                                        </div>
+                                        
+                                        <!-- Contenu de la carte -->
+                                        <div class="p-4">
+                                            <!-- Titre et ID -->
+                                            <h3 class="text-sm font-medium text-gray-900 line-clamp-2 mb-1 group-hover:text-bordeaux transition-colors">
+                                                ${video.title || 'Titre non disponible'}
+                                            </h3>
+                                            <p class="text-xs text-gray-500 font-mono truncate mb-2">${video.id}</p>
+                                            
+                                            <!-- Date et durée -->
+                                            <div class="flex items-center gap-3 mb-3 text-xs text-gray-500">
+                                                ${video.published_at || video.upload_date ? `
+                                                    <div class="flex items-center gap-1">
+                                                        <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                                                            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M8 7V3m8 4V3m-9 8h10M5 21h14a2 2 0 002-2V7a2 2 0 00-2-2H5a2 2 0 00-2 2v12a2 2 0 002 2z" />
+                                                        </svg>
+                                                        <span>${(() => {
+                                                            const dateStr = video.published_at || video.upload_date;
+                                                            try {
+                                                                if (dateStr.match(/^\d{4}-\d{2}-\d{2}/)) {
+                                                                    const date = new Date(dateStr);
+                                                                    return date.toLocaleDateString('fr-FR', { year: 'numeric', month: 'short', day: 'numeric' });
+                                                                } else if (dateStr.match(/^\d{8}$/)) {
+                                                                    const formatted = dateStr.slice(0,4) + '-' + dateStr.slice(4,6) + '-' + dateStr.slice(6,8);
+                                                                    return new Date(formatted + 'T00:00:00').toLocaleDateString('fr-FR', { year: 'numeric', month: 'short', day: 'numeric' });
+                                                                }
+                                                                return dateStr;
+                                                            } catch (e) {
+                                                                return dateStr;
+                                                            }
+                                                        })()}</span>
+                                                    </div>
+                                                ` : ''}
+                                                ${video.duration ? `
+                                                    <div class="flex items-center gap-1">
+                                                        <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                                                            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 8v4l3 3m6-3a9 9 0 11-18 0 9 9 0 0118 0z" />
+                                                        </svg>
+                                                        <span>${(() => {
+                                                            const secs = Math.floor(video.duration);
+                                                            const hours = Math.floor(secs / 3600);
+                                                            const minutes = Math.floor((secs % 3600) / 60);
+                                                            const seconds = secs % 60;
+                                                            if (hours > 0) {
+                                                                return hours + 'h ' + minutes + 'min';
+                                                            } else if (minutes > 0) {
+                                                                return minutes + 'min ' + seconds + 's';
+                                                            }
+                                                            return seconds + 's';
+                                                        })()}</span>
+                                                    </div>
+                                                ` : ''}
+                                            </div>
+                                            
+                                            <!-- Barre de progression globale -->
+                                            ${video.global_progress !== undefined && video.global_progress > 0 ? `
+                                                <div class="mb-3">
+                                                    <div class="flex items-center justify-between mb-1">
+                                                        <span class="text-xs text-gray-600 font-medium">Progression</span>
+                                                        <span class="text-xs text-gray-600 font-bold">${video.global_progress}%</span>
+                                                    </div>
+                                                    <div class="w-full h-2 bg-gray-200 rounded-full overflow-hidden">
+                                                        <div class="h-full bg-gradient-to-r from-blue-500 to-blue-400 transition-all duration-300" style="width: ${video.global_progress}%"></div>
+                                                    </div>
+                                                </div>
+                                            ` : ''}
+                                            
+                                            <!-- Footer avec steps et dropdown -->
+                                            <div class="flex items-center justify-between pt-2 border-t border-gray-100">
+                                                <!-- Résumé des steps avec étape en cours détaillée -->
+                                                <div class="flex-1 min-w-0">
+                                                    ${(() => {
+                                                        const runningStep = steps.find(s => s.status === 'RUNNING');
+                                                        if (runningStep) {
+                                                            const progressText = runningStep.progress ? ` (${runningStep.progress}%)` : '';
+                                                            return `
+                                                                <div class="flex items-center gap-2">
+                                                                    <div class="flex items-center gap-1.5 px-2 py-1 bg-blue-50 rounded-md border border-blue-200">
+                                                                        <div class="w-2 h-2 bg-blue-500 rounded-full animate-pulse"></div>
+                                                                        <span class="text-xs font-semibold text-blue-700">${runningStep.name}${progressText}</span>
+                                                                    </div>
+                                                                    ${completedSteps > 0 ? `<span class="text-xs text-green-600 font-medium">${completedSteps}/4 ✓</span>` : ''}
+                                                                </div>
+                                                            `;
+                                                        } else {
+                                                            return `
+                                                                <div class="flex items-center gap-2 text-xs">
+                                                                    ${completedSteps > 0 ? `<span class="text-green-600 font-medium">${completedSteps}/4 ✓</span>` : ''}
+                                                                    ${errorSteps > 0 ? `<span class="text-red-600 font-medium">${errorSteps} erreur${errorSteps > 1 ? 's' : ''}</span>` : ''}
+                                                                    ${completedSteps === 0 && runningSteps === 0 && errorSteps === 0 ? '<span class="text-gray-400">Nouveau</span>' : ''}
+                                                                </div>
+                                                            `;
+                                                        }
+                                                    })()}
+                                                </div>
+                                                
+                                                <!-- Dropdown pour détails complets -->
+                                                <div class="relative flex-shrink-0">
+                                                    <button 
+                                                        onclick="event.stopPropagation(); const btn = this; const dropdown = btn.nextElementSibling; const isHidden = dropdown.classList.contains('hidden'); document.querySelectorAll('.steps-dropdown').forEach(d => d.classList.add('hidden')); if(isHidden) { dropdown.classList.remove('hidden'); } else { dropdown.classList.add('hidden'); }"
+                                                        class="p-2 text-gray-500 hover:text-gray-700 hover:bg-gray-100 rounded-lg transition-all border border-transparent hover:border-gray-200"
+                                                        title="Voir les détails complets"
+                                                    >
+                                                        <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                                                            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M13 16h-1v-4h-1m1-4h.01M21 12a9 9 0 11-18 0 9 9 0 0118 0z" />
+                                                        </svg>
+                                                    </button>
+                                                    <div class="hidden steps-dropdown absolute right-0 top-full mt-2 w-80 bg-white rounded-xl shadow-2xl border border-gray-200 z-[100] overflow-hidden" onclick="event.stopPropagation()">
+                                                        <!-- Header -->
+                                                        <div class="bg-gray-50 px-4 py-3 border-b border-gray-200">
+                                                            <div class="text-sm font-semibold text-gray-900">Détails de la vidéo</div>
+                                                            <div class="text-xs text-gray-500 font-mono mt-0.5">${video.id}</div>
+                                                        </div>
+                                                        
+                                                        <!-- Contenu -->
+                                                        <div class="p-4 space-y-4 max-h-96 overflow-y-auto">
+                                                            <!-- Informations générales -->
+                                                            <div>
+                                                                <div class="text-xs font-semibold text-gray-500 uppercase tracking-wider mb-2">Informations</div>
+                                                                <div class="space-y-2 text-sm">
+                                                                    ${video.duration ? `
+                                                                        <div class="flex items-center justify-between">
+                                                                            <span class="text-gray-600 flex items-center gap-1.5">
+                                                                                <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                                                                                    <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 8v4l3 3m6-3a9 9 0 11-18 0 9 9 0 0118 0z" />
+                                                                                </svg>
+                                                                                Durée
+                                                                            </span>
+                                                                            <span class="font-medium text-gray-900">${(() => {
+                                                                                const totalSeconds = Math.floor(video.duration);
+                                                                                const hours = Math.floor(totalSeconds / 3600);
+                                                                                const minutes = Math.floor((totalSeconds % 3600) / 60);
+                                                                                const seconds = totalSeconds % 60;
+                                                                                if (hours > 0) {
+                                                                                    return `${hours}:${minutes.toString().padStart(2, '0')}:${seconds.toString().padStart(2, '0')}`;
+                                                                                } else {
+                                                                                    return `${minutes}:${seconds.toString().padStart(2, '0')}`;
+                                                                                }
+                                                                            })()}</span>
+                                                                        </div>
+                                                                    ` : ''}
+                                                                    ${video.published_at || video.upload_date ? `
+                                                                        <div class="flex items-center justify-between">
+                                                                            <span class="text-gray-600 flex items-center gap-1.5">
+                                                                                <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                                                                                    <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M8 7V3m8 4V3m-9 8h10M5 21h14a2 2 0 002-2V7a2 2 0 00-2-2H5a2 2 0 00-2 2v12a2 2 0 002 2z" />
+                                                                                </svg>
+                                                                                Date
+                                                                            </span>
+                                                                            <span class="font-medium text-gray-900">${(() => {
+                                                                                const dateStr = video.published_at || video.upload_date;
+                                                                                try {
+                                                                                    if (dateStr.match(/^\d{4}-\d{2}-\d{2}/)) {
+                                                                                        const date = new Date(dateStr);
+                                                                                        return date.toLocaleDateString('fr-FR', { year: 'numeric', month: 'short', day: 'numeric' });
+                                                                                    } else if (dateStr.match(/^\d{8}$/)) {
+                                                                                        const formatted = dateStr.slice(0,4) + '-' + dateStr.slice(4,6) + '-' + dateStr.slice(6,8);
+                                                                                        return new Date(formatted + 'T00:00:00').toLocaleDateString('fr-FR', { year: 'numeric', month: 'short', day: 'numeric' });
+                                                                                    }
+                                                                                    return dateStr;
+                                                                                } catch (e) {
+                                                                                    return dateStr;
+                                                                                }
+                                                                            })()}</span>
+                                                                        </div>
+                                                                    ` : ''}
+                                                                    <div class="flex items-center justify-between">
+                                                                        <span class="text-gray-600 flex items-center gap-1.5">
+                                                                            <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                                                                                <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 12l2 2 4-4m6 2a9 9 0 11-18 0 9 9 0 0118 0z" />
+                                                                            </svg>
+                                                                            Statut global
+                                                                        </span>
+                                                                        <span>${StatusBadge({ status: video.global_status })}</span>
+                                                                    </div>
+                                                                    ${video.global_progress !== undefined && video.global_progress > 0 ? `
+                                                                        <div class="flex items-center justify-between">
+                                                                            <span class="text-gray-600">Progression</span>
+                                                                            <span class="font-medium text-gray-900">${video.global_progress}%</span>
+                                                                        </div>
+                                                                    ` : ''}
+                                                                </div>
+                                                            </div>
+                                                            
+                                                            <!-- Étapes de traitement -->
+                                                            <div>
+                                                                <div class="text-xs font-semibold text-gray-500 uppercase tracking-wider mb-2">Étapes de traitement</div>
+                                                                <div class="space-y-2">
+                                                                    ${steps.map(step => {
+                                                                        const stepStatusColor = step.status === 'COMPLETE' ? 'text-green-600 bg-green-50' :
+                                                                                                step.status === 'RUNNING' ? 'text-blue-600 bg-blue-50' :
+                                                                                                step.status === 'ERROR' ? 'text-red-600 bg-red-50' : 'text-gray-400 bg-gray-50';
+                                                                        const stepIcon = step.status === 'COMPLETE' ? '✓' :
+                                                                                         step.status === 'RUNNING' ? '▶' :
+                                                                                         step.status === 'ERROR' ? '⚠' : '○';
+                                                                        let stepText = '';
+                                                                        if (step.status === 'COMPLETE') {
+                                                                            stepText = 'Terminé';
+                                                                        } else if (step.status === 'RUNNING') {
+                                                                            if (step.name === 'ASR') {
+                                                                                stepText = step.progress ? `En cours (${step.progress}%)` : 'En cours';
+                                                                            } else if (step.name === 'Audio') {
+                                                                                stepText = 'Téléchargement...';
+                                                                            } else if (step.name === 'Fusion') {
+                                                                                stepText = 'Fusion en cours...';
+                                                                            } else {
+                                                                                stepText = step.progress ? `En cours (${step.progress}%)` : 'En cours';
+                                                                            }
+                                                                        } else if (step.status === 'ERROR') {
+                                                                            stepText = 'Erreur';
+                                                                        } else if (step.status === 'SKIPPED') {
+                                                                            stepText = '-';
+                                                                        } else {
+                                                                            stepText = 'Nouveau';
+                                                                        }
+                                                                        
+                                                                        return `
+                                                                            <div class="flex items-center justify-between p-2 rounded-lg ${step.status === 'RUNNING' ? 'bg-blue-50 border border-blue-200' : step.status === 'COMPLETE' ? 'bg-green-50 border border-green-200' : step.status === 'ERROR' ? 'bg-red-50 border border-red-200' : 'bg-gray-50 border border-gray-200'}">
+                                                                                <span class="text-sm font-medium text-gray-700">${step.name}</span>
+                                                                                <div class="flex items-center gap-2">
+                                                                                    <span class="text-xs font-semibold ${stepStatusColor} px-2 py-0.5 rounded">${stepIcon} ${stepText}</span>
+                                                                                    ${step.progress !== undefined && step.progress > 0 && step.progress < 100 && step.status === 'RUNNING' ? `
+                                                                                        <div class="w-16 h-1.5 bg-gray-200 rounded-full overflow-hidden">
+                                                                                            <div class="h-full bg-blue-500 transition-all duration-300" style="width: ${step.progress}%"></div>
+                                                                                        </div>
+                                                                                    ` : ''}
+                                                                                </div>
+                                                                            </div>
+                                                                        `;
+                                                                    }).join('')}
+                                                                </div>
+                                                            </div>
+                                                        </div>
+                                                    </div>
+                                                </div>
+                                            </div>
+                                        </div>
+                                    </div>
+                                `;
+                            }).join('')}
+                        </div>
+                    `}
+                </div>
+                ` : ''}
+
+                <!-- Vue Tableau -->
+                ${state.viewMode === 'table' ? `
+                <div class="max-w-7xl mx-auto px-6 pb-8">
+                    <div class="bg-white rounded-lg border border-gray-200 overflow-hidden shadow-sm">
+                        <div class="overflow-x-auto">
+                            <table class="w-full text-sm border-separate border-spacing-0 table-fixed" style="min-width: fit-content;">
+                                <thead class="bg-gray-50 border-b border-gray-200 sticky top-0 z-10">
+                                    <tr>
+                                        <!-- Refresh à gauche -->
+                                        <th class="px-2 py-5 w-12 sticky left-0 bg-gray-50 z-30"></th>
+                                        
+                                        <!-- Colonnes principales -->
+                                        <th class="px-4 py-5 text-left text-xs font-semibold text-gray-700 uppercase tracking-wider" style="width: 100px;">Aperçu</th>
+                                        <th class="px-4 py-5 text-left text-xs font-semibold text-gray-700 uppercase tracking-wider" style="width: 350px;">Titre</th>
+                                        <th class="px-3 py-5 text-left text-xs font-semibold text-gray-700 uppercase tracking-wider" style="width: 100px;">Statut</th>
+                                        <th class="px-3 py-5 text-left text-xs font-semibold text-gray-700 uppercase tracking-wider" style="width: 75px;">Audio</th>
+                                        <th class="px-3 py-5 text-left text-xs font-semibold text-gray-700 uppercase tracking-wider" style="width: 75px;">ASR</th>
+                                        <th class="px-3 py-5 text-left text-xs font-semibold text-gray-700 uppercase tracking-wider" style="width: 75px;">Diar</th>
+                                        <th class="px-3 py-5 text-left text-xs font-semibold text-gray-700 uppercase tracking-wider" style="width: 75px;">Fusion</th>
+                                        <th class="px-4 py-5 text-left text-xs font-semibold text-gray-700 uppercase tracking-wider" style="width: 120px;">Progression</th>
+                                        
+                                        <!-- Actions groupées tout à droite -->
+                                        <th class="px-2 py-5 text-center text-xs font-semibold text-gray-700 uppercase tracking-wider w-14 sticky right-36 bg-gray-50 z-30">Transcript</th>
+                                        <th class="px-0 py-5 w-12 sticky right-24 bg-gray-50 z-30"></th>
+                                        <th class="px-0 py-5 w-12 sticky right-12 bg-gray-50 z-30"></th>
+                                        <th class="px-0 py-5 w-12 sticky right-0 bg-gray-50 z-30"></th>
+                                    </tr>
+                                </thead>
+                                <tbody class="bg-white">
+                                    ${state.loading ? `
+                                        <tr>
+                                            <td colspan="12" class="px-4 py-8 text-center text-gray-500">
+                                                <div class="flex items-center justify-center gap-2">
+                                                    <svg class="animate-spin h-5 w-5 text-gray-400" fill="none" viewBox="0 0 24 24">
+                                                        <circle class="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="4"></circle>
+                                                        <path class="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z"></path>
+                                                    </svg>
+                                                    Chargement...
+                                                </div>
+                                            </td>
+                                        </tr>
+                                    ` : filteredVideos.length === 0 ? `
+                                        <tr>
+                                            <td colspan="12" class="px-4 py-8 text-center text-gray-500">
+                                                Aucune vidéo trouvée
+                                            </td>
+                                        </tr>
+                                    ` : filteredVideos.map(video => {
+                                        const youtubeUrl = video.url || `https://www.youtube.com/watch?v=${video.id}`;
+                                        const isRunning = video.global_status === 'RUNNING' || video.asr_status === 'RUNNING' || video.diar_status === 'RUNNING' || video.merge_status === 'RUNNING' || video.audio_status === 'RUNNING';
+                                        return `
+                                        <tr class="hover:bg-gray-50 transition-colors border-b border-gray-100" data-video-id="${video.id}">
+                                            <!-- Refresh à gauche -->
+                                            <td class="px-2 py-4 text-center sticky left-0 bg-white z-20 sticky-left">
+                                                <button 
+                                                    onclick="refreshVideoMetadata('${video.id}', this)"
+                                                    class="refresh-btn-${video.id} p-2 text-gray-500 hover:text-blue-600 hover:bg-blue-50 rounded-lg transition-all duration-200 shadow-sm hover:shadow"
+                                                    title="Rafraîchir les métadonnées"
+                                                >
+                                                    <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                                                        <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15" />
+                                                    </svg>
+                                                </button>
+                                            </td>
+                                            
+                                            <!-- Preview -->
+                                            <td class="px-4 py-4" style="width: 100px;">
+                                                <a href="${youtubeUrl}" target="_blank" class="group relative block w-full h-16 bg-gray-200 rounded-lg overflow-hidden shadow-sm hover:shadow-md transition-all duration-200 hover:scale-105 border border-gray-200">
+                                                    ${video.thumbnail_url ? `
+                                                        <img src="${video.thumbnail_url}" alt="${video.title}" class="w-full h-full object-cover group-hover:scale-110 transition-transform duration-200" />
+                                                    ` : `
+                                                        <div class="w-full h-full flex items-center justify-center text-gray-400 bg-gray-100">
+                                                            <svg class="w-10 h-10" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                                                                <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M15 10l4.553-2.276A1 1 0 0121 8.618v6.764a1 1 0 01-1.447.894L15 14M5 18h8a2 2 0 002-2V8a2 2 0 00-2-2H5a2 2 0 00-2 2v8a2 2 0 002 2z" />
+                                                            </svg>
+                                                        </div>
+                                                    `}
+                                                    <!-- Overlay avec icône play au hover -->
+                                                    <div class="absolute inset-0 bg-black bg-opacity-0 group-hover:bg-opacity-30 transition-all duration-200 flex items-center justify-center">
+                                                        <svg class="w-12 h-12 text-white opacity-0 group-hover:opacity-100 transition-opacity duration-200 transform group-hover:scale-110" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                                                            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M14.752 11.168l-3.197-2.132A1 1 0 0010 9.87v4.263a1 1 0 001.555.832l3.197-2.132a1 1 0 000-1.664z" />
+                                                            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M21 12a9 9 0 11-18 0 9 9 0 0118 0z" />
+                                                        </svg>
+                                                </div>
+                                                </a>
+                                            </td>
+                                            
+                                            <!-- Title -->
+                                            <td class="px-4 py-4" style="width: 350px;">
+                                                <div>
+                                                    <div class="flex items-start gap-2">
+                                                        <div class="flex-1 min-w-0">
+                                                            <p class="text-sm font-semibold text-gray-900 line-clamp-2 mb-1.5 leading-tight">${video.title || 'Titre non disponible'}</p>
+                                                            <p class="text-xs text-gray-400 font-mono truncate">${video.id}</p>
+                                                        </div>
+                                                        ${(video.duration || video.published_at || video.upload_date) ? `
+                                                        <div class="relative flex-shrink-0">
+                                                            <button 
+                                                                class="p-1 text-gray-400 hover:text-gray-600 transition-colors rounded-full hover:bg-gray-100"
+                                                                onmouseenter="showVideoInfo(this, '${video.id}', ${video.duration || 'null'}, '${video.published_at || video.upload_date || ''}')"
+                                                                onmouseleave="hideVideoInfo(this)"
+                                                            >
+                                                                <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                                                                    <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M13 16h-1v-4h-1m1-4h.01M21 12a9 9 0 11-18 0 9 9 0 0118 0z" />
+                                                                </svg>
+                                                            </button>
+                                                            <div class="video-info-tooltip-${video.id} absolute left-full ml-2 top-1/2 -translate-y-1/2 z-50 hidden bg-gray-900 text-white text-xs rounded-lg px-3 py-2 shadow-xl whitespace-nowrap pointer-events-none">
+                                                                <div class="flex flex-col gap-1">
+                                                                    ${video.duration ? `<div class="flex items-center gap-2">
+                                                                        <span class="text-gray-400">Durée:</span>
+                                                                        <span class="font-medium">${(() => {
+                                                                            const totalSeconds = Math.floor(video.duration);
+                                                                            const hours = Math.floor(totalSeconds / 3600);
+                                                                            const minutes = Math.floor((totalSeconds % 3600) / 60);
+                                                                            const seconds = totalSeconds % 60;
+                                                                            if (hours > 0) {
+                                                                                return `${hours}:${minutes.toString().padStart(2, '0')}:${seconds.toString().padStart(2, '0')}`;
+                                                                            } else {
+                                                                                return `${minutes}:${seconds.toString().padStart(2, '0')}`;
+                                                                            }
+                                                                        })()}</span>
+                                                                    </div>` : ''}
+                                                                    ${video.published_at || video.upload_date ? `<div class="flex items-center gap-2">
+                                                                        <span class="text-gray-400">Date:</span>
+                                                                        <span class="font-medium">${(() => {
+                                                                            const dateStr = video.published_at || video.upload_date;
+                                                                            try {
+                                                                                const date = new Date(dateStr);
+                                                                                return date.toLocaleDateString('fr-FR', { year: 'numeric', month: 'long', day: 'numeric' });
+                                                                            } catch (e) {
+                                                                                return dateStr;
+                                                                            }
+                                                                        })()}</span>
+                                                                    </div>` : ''}
+                                                                </div>
+                                                                <div class="absolute right-full top-1/2 -translate-y-1/2 w-0 h-0 border-t-4 border-b-4 border-r-4 border-transparent border-r-gray-900"></div>
+                                                            </div>
+                                                        </div>
+                                                        ` : ''}
+                                                    </div>
+                                                </div>
+                                            </td>
+                                            
+                                            <!-- Status -->
+                                            <td class="px-3 py-4" style="width: 100px;">${StatusBadge({ status: video.global_status })}</td>
+                                            
+                                            <!-- Audio -->
+                                            <td class="px-3 py-4" style="width: 75px;">${StepIndicator({ status: video.audio_status, progress: video.audio_progress, label: 'Audio', error: video.audio_status === 'ERROR' ? video.last_error : null })}</td>
+                                            
+                                            <!-- ASR -->
+                                            <td class="px-3 py-4" style="width: 75px;">${StepIndicator({ status: video.asr_status, progress: video.asr_progress, label: 'ASR', error: video.asr_status === 'ERROR' ? video.last_error : null })}</td>
+                                            
+                                            <!-- Diar -->
+                                            <td class="px-3 py-4" style="width: 75px;">${StepIndicator({ status: video.diar_status, progress: video.diar_progress, label: 'Diar', error: video.diar_status === 'ERROR' ? video.last_error : null })}</td>
+                                            
+                                            <!-- Fusion -->
+                                            <td class="px-3 py-4" style="width: 75px;">${StepIndicator({ status: video.merge_status, progress: video.merge_progress, label: 'Fusion', error: video.merge_status === 'ERROR' ? video.last_error : null })}</td>
+                                            
+                                            <!-- Progress -->
+                                            <td class="px-4 py-4" style="width: 120px;">
+                                                <div class="w-full">${ProgressBar({ progress: video.global_progress || 0 })}</div>
+                                            </td>
+                                            
+                                            <!-- Transcript - Sticky Right -->
+                                            <td class="px-2 py-4 text-center sticky right-36 bg-white z-20 sticky-right" style="width: 56px;">
+                                                ${video.transcript ? `
+                                                    <button 
+                                                        onclick="showTranscriptModal('${video.id}', '${(video.title || '').replace(/'/g, "\\'")}')" 
+                                                        class="p-2 text-blue-600 hover:text-blue-700 hover:bg-blue-50 rounded-lg transition-all shadow-sm hover:shadow"
+                                                        title="Voir le transcript"
+                                                    >
+                                                        <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                                                            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 12h6m-6 4h6m2 5H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z" />
+                                                        </svg>
+                                                    </button>
+                                                ` : `
+                                                    <span class="text-gray-300" title="Pas de transcript">
+                                                        <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                                                            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 12h6m-6 4h6m2 5H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z" />
+                                                        </svg>
+                                                    </span>
+                                                `}
+                                            </td>
+                                            
+                                            <!-- Play Button - Sticky Right (collé) -->
+                                            <td class="px-0 py-4 text-center sticky right-24 bg-white z-20 sticky-right" style="width: 48px;">
+                                                <button onclick="startProcessing('${video.id}')" class="p-2 text-green-600 hover:text-green-700 hover:bg-green-50 rounded-lg transition-all shadow-sm hover:shadow" title="Lancer le traitement">
+                                                    <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                                                        <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M14.752 11.168l-3.197-2.132A1 1 0 0010 9.87v4.263a1 1 0 001.555.832l3.197-2.132a1 1 0 000-1.664z" />
+                                                        <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M21 12a9 9 0 11-18 0 9 9 0 0118 0z" />
+                                                    </svg>
+                                                </button>
+                                            </td>
+                                            
+                                            <!-- Stop Button - Sticky Right (collé) -->
+                                            <td class="px-0 py-4 text-center sticky right-12 bg-white z-20 sticky-right" style="width: 48px;">
+                                                ${isRunning ? `
+                                                    <button onclick="stopProcessing('${video.id}')" class="p-2 text-orange-600 hover:text-orange-700 hover:bg-orange-50 rounded-lg transition-all shadow-sm hover:shadow" title="Arrêter le traitement">
+                                                        <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                                                            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M21 12a9 9 0 11-18 0 9 9 0 0118 0z" />
+                                                            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 10a1 1 0 011-1h4a1 1 0 011 1v4a1 1 0 01-1 1h-4a1 1 0 01-1-1v-4z" />
+                                                        </svg>
+                                                    </button>
+                                                ` : '<span class="text-gray-200 text-xs">-</span>'}
+                                            </td>
+                                            
+                                            <!-- Delete Button - Sticky Right (tout à droite, rouge, collé) -->
+                                            <td class="px-0 py-4 text-center sticky right-0 bg-white z-20 sticky-right" style="width: 48px;">
+                                                <button onclick="deleteVideo('${video.id}', '${(video.title || '').replace(/'/g, "\\'")}')" class="p-2 text-red-600 hover:text-red-700 hover:bg-red-50 rounded-lg transition-all shadow-sm hover:shadow border border-red-200" title="Supprimer la vidéo">
+                                                    <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                                                        <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16" />
+                                                    </svg>
+                                                </button>
+                                            </td>
+                                        </tr>
+                                    `;
+                                    }).join('')}
+                                </tbody>
+                            </table>
+                        </div>
+                    </div>
+                </div>
+                ` : ''}
+
+                <!-- Add Video Modal -->
+                ${state.showAddModal ? `
+                <div class="fixed inset-0 bg-black bg-opacity-50 flex items-center justify-center z-50" onclick="if(event.target === this) { state.showAddModal = false; render(); }">
+                    <div class="bg-white rounded-lg p-6 max-w-md w-full mx-4 shadow-xl" onclick="event.stopPropagation()">
+                        <h2 class="text-xl font-bold mb-4">Ajouter une vidéo</h2>
+                        <div class="mb-4">
+                            <label class="block text-sm font-medium text-gray-700 mb-2">URL YouTube</label>
+                            <input
+                                type="text"
+                                id="videoUrl"
+                                placeholder="https://youtube.com/watch?v=..."
+                                class="w-full px-4 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-bordeaux focus:border-transparent"
+                            />
+                        </div>
+                        <div class="flex items-center gap-3">
+                            <button
+                                onclick="const url = document.getElementById('videoUrl').value; if(url) { addVideo(url); }"
+                                class="flex-1 px-4 py-2 bg-bordeaux text-white rounded-lg hover:bg-bordeaux-dark transition-colors"
+                            >
+                                Ajouter
+                            </button>
+                            <button
+                                onclick="state.showAddModal = false; render();"
+                                class="px-4 py-2 border border-gray-300 rounded-lg hover:bg-gray-50 transition-colors"
+                            >
+                                Annuler
+                            </button>
+                        </div>
+                    </div>
+                </div>
+                ` : ''}
+
+                ${state.bulkModal.open ? `
+                <div class="fixed inset-0 bg-black bg-opacity-60 flex items-center justify-center z-50" onclick="if(event.target === this) { closeBulkImportModal(); }">
+                    <div class="bg-white rounded-2xl shadow-2xl w-full max-w-5xl mx-4 max-h-[90vh] overflow-hidden" onclick="event.stopPropagation()">
+                        <div class="border-b px-8 py-5 flex items-center justify-between bg-gray-50">
+                            <div>
+                                <h2 class="text-2xl font-bold text-gray-900">Importer depuis une chaîne YouTube</h2>
+                                <p class="text-sm text-gray-500 mt-1">Analyse une chaîne, sélectionne les vidéos et ajoute-les à la pipeline.</p>
+                            </div>
+                            <button onclick="closeBulkImportModal()" class="text-gray-500 hover:text-gray-800">
+                                <svg class="w-6 h-6" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                                    <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M6 18L18 6M6 6l12 12" />
+                                </svg>
+                            </button>
+                        </div>
+                        <div class="p-8 space-y-6 overflow-y-auto max-h-[70vh]">
+                            <div class="grid md:grid-cols-2 gap-6">
+                                <div class="space-y-4">
+                                    <div>
+                                        <label class="block text-sm font-medium text-gray-700 mb-2">URL ou handle de la chaîne</label>
+                                        <input
+                                            type="text"
+                                            value="${state.bulkModal.channelUrl}"
+                                            oninput="updateBulkField('channelUrl', this.value)"
+                                            placeholder="https://www.youtube.com/@NomDeLaChaine"
+                                            class="w-full px-4 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-bordeaux focus:border-transparent"
+                                        />
+                                    </div>
+                                    <div class="grid grid-cols-2 gap-4">
+                                        <div>
+                                            <label class="block text-sm font-medium text-gray-700 mb-2">
+                                                Dernières vidéos
+                                                <span class="text-xs text-gray-500 font-normal">(par ordre chronologique)</span>
+                                            </label>
+                                            <input
+                                                type="number"
+                                                min="1"
+                                                max="50"
+                                                value="${state.bulkModal.maxVideos}"
+                                                oninput="updateBulkField('maxVideos', this.value)"
+                                                class="w-full px-4 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-bordeaux focus:border-transparent"
+                                                placeholder="30"
+                                            />
+                                            <p class="text-xs text-gray-500 mt-1">Les X vidéos les plus récentes de la chaîne</p>
+                                        </div>
+                                        <div class="flex items-center gap-4">
+                                            <label class="inline-flex items-center gap-2 text-sm text-gray-700">
+                                                <input type="checkbox" ${state.bulkModal.excludeShorts ? 'checked' : ''} onchange="updateBulkField('excludeShorts', this.checked)" />
+                                                Exclure Shorts
+                                            </label>
+                                            <label class="inline-flex items-center gap-2 text-sm text-gray-700">
+                                                <input type="checkbox" ${state.bulkModal.excludeLives ? 'checked' : ''} onchange="updateBulkField('excludeLives', this.checked)" />
+                                                Exclure Lives
+                                            </label>
+                                        </div>
+                                    </div>
+                                    <button
+                                        onclick="analyzeChannelForBulk()"
+                                        class="w-full px-4 py-2 bg-bordeaux text-white rounded-lg hover:bg-bordeaux-dark transition-colors flex items-center justify-center gap-2 disabled:opacity-60"
+                                        ${state.bulkModal.analyzing ? 'disabled' : ''}
+                                    >
+                                        ${state.bulkModal.analyzing ? `
+                                            <svg class="animate-spin h-4 w-4" viewBox="0 0 24 24">
+                                                <circle class="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="4"></circle>
+                                                <path class="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z"></path>
+                                            </svg>
+                                            Analyse en cours...
+                                        ` : `
+                                            <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                                                <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15" />
+                                            </svg>
+                                            Analyser la chaîne
+                                        `}
+                                    </button>
+                                    ${state.bulkModal.error ? `
+                                        <div class="text-sm text-red-600 bg-red-50 border border-red-100 rounded-lg p-3">
+                                            ${state.bulkModal.error}
+                                        </div>
+                                    ` : ''}
+                                </div>
+                                <div class="border border-dashed border-gray-300 rounded-xl p-4 bg-gray-50 text-sm text-gray-600 space-y-2">
+                                    <h3 class="text-base font-semibold text-gray-900">Comment ça marche ?</h3>
+                                    <p>1. Entre l'URL ou le handle de la chaîne.</p>
+                                    <p>2. On filtre les Shorts et Lives si besoin.</p>
+                                    <p>3. On te montre les vidéos déjà présentes vs nouvelles.</p>
+                                    <p>4. Tu sélectionnes celles à ajouter dans la pipeline.</p>
+                                </div>
+                            </div>
+
+                            ${state.bulkModal.preview ? `
+                                <div class="space-y-4">
+                                    <div class="flex items-center justify-between">
+                                        <div>
+                                            <p class="text-sm text-gray-500">${state.bulkModal.preview.summary}</p>
+                                            <p class="text-xs text-gray-400">
+                                                ${state.bulkModal.preview.new_videos_count} nouvelles vidéos · ${state.bulkModal.preview.existing_videos_count} déjà en base
+                                            </p>
+                                        </div>
+                                        <div class="flex items-center gap-4">
+                                            <label class="inline-flex items-center gap-2 text-sm text-gray-700">
+                                                <input type="checkbox" ${state.bulkModal.diarNeeded ? 'checked' : ''} onchange="updateBulkField('diarNeeded', this.checked)" />
+                                                Activer la diarisation
+                                            </label>
+                                            <button onclick="toggleSelectAllBulkVideos()" class="text-sm text-bordeaux hover:underline">
+                                                ${state.bulkModal.selectedVideoIds.size === state.bulkModal.preview.new_videos_count ? 'Tout désélectionner' : 'Tout sélectionner'}
+                                            </button>
+                                        </div>
+                                    </div>
+
+                                    <div class="max-h-96 overflow-auto border border-gray-200 rounded-xl divide-y">
+                                        ${state.bulkModal.preview.new_videos.length === 0 ? `
+                                            <div class="p-6 text-center text-gray-500">
+                                                Aucune nouvelle vidéo à importer.
+                                            </div>
+                                        ` : state.bulkModal.preview.new_videos.map(video => `
+                                            <label class="flex items-start gap-4 p-4 hover:bg-gray-50 cursor-pointer">
+                                                <input type="checkbox" class="mt-1" ${state.bulkModal.selectedVideoIds.has(video.video_id) ? 'checked' : ''} onclick="toggleBulkVideoSelection('${video.video_id}')" />
+                                                <div class="w-20 h-12 flex-shrink-0 rounded-md overflow-hidden bg-gray-100">
+                                                    ${video.thumbnail_url ? `
+                                                        <img src="${video.thumbnail_url}" alt="${video.title}" class="w-full h-full object-cover" />
+                                                    ` : `
+                                                        <div class="w-full h-full flex items-center justify-center text-gray-400">
+                                                            <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                                                                <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M15 10l4.553-2.276A1 1 0 0121 8.618v6.764a1 1 0 01-1.447.894L15 14M5 18h8a2 2 0 002-2V8a2 2 0 00-2-2H5a2 2 0 00-2 2v8a2 2 0 002 2z" />
+                                                            </svg>
+                                                        </div>
+                                                    `}
+                                                </div>
+                                                <div class="flex-1">
+                                                    <div class="flex items-center gap-2">
+                                                        <span class="text-sm font-semibold text-gray-900">${video.title}</span>
+                                                        <span class="text-xs text-gray-400">${video.video_id}</span>
+                                                    </div>
+                                                    <div class="flex items-center gap-3 mt-1">
+                                                        ${video.published_at ? `
+                                                            <span class="text-xs text-gray-500">
+                                                                📅 ${(() => {
+                                                                    const dateStr = video.published_at;
+                                                                    // Format YYYY-MM-DD ou YYYYMMDD
+                                                                    if (dateStr.match(/^\d{4}-\d{2}-\d{2}$/)) {
+                                                                        return new Date(dateStr + 'T00:00:00').toLocaleDateString('fr-FR', { year: 'numeric', month: 'long', day: 'numeric' });
+                                                                    } else if (dateStr.match(/^\d{8}$/)) {
+                                                                        const formatted = dateStr.slice(0,4) + '-' + dateStr.slice(4,6) + '-' + dateStr.slice(6,8);
+                                                                        return new Date(formatted + 'T00:00:00').toLocaleDateString('fr-FR', { year: 'numeric', month: 'long', day: 'numeric' });
+                                                                    }
+                                                                    return dateStr;
+                                                                })()}
+                                                            </span>
+                                                        ` : ''}
+                                                        ${video.duration ? `
+                                                            <span class="text-xs text-gray-500">
+                                                                ⏱️ ${(() => {
+                                                                    const secs = Math.floor(video.duration);
+                                                                    const hours = Math.floor(secs / 3600);
+                                                                    const minutes = Math.floor((secs % 3600) / 60);
+                                                                    const seconds = secs % 60;
+                                                                    if (hours > 0) {
+                                                                        return hours + 'h ' + minutes + 'min';
+                                                                    } else if (minutes > 0) {
+                                                                        return minutes + 'min ' + seconds + 's';
+                                                                    }
+                                                                    return seconds + 's';
+                                                                })()}
+                                                            </span>
+                                                        ` : ''}
+                                                    </div>
+                                                </div>
+                                            </label>
+                                        `).join('')}
+                                    </div>
+
+                                    ${state.bulkModal.preview.already_in_db.length > 0 ? `
+                                        <details class="bg-white border border-gray-200 rounded-xl p-4">
+                                            <summary class="text-sm font-medium text-gray-700 cursor-pointer">Vidéos déjà présentes (${state.bulkModal.preview.already_in_db.length})</summary>
+                                            <div class="mt-3 space-y-2 max-h-48 overflow-auto text-sm text-gray-500">
+                                                ${state.bulkModal.preview.already_in_db.map(video => `
+                                                    <div class="flex items-center justify-between border-b border-gray-100 pb-2">
+                                                        <span>${video.title}</span>
+                                                        <span class="text-xs text-gray-400">${video.video_id}</span>
+                                                    </div>
+                                                `).join('')}
+                                            </div>
+                                        </details>
+                                    ` : ''}
+
+                                    <button
+                                        onclick="startBulkImport()"
+                                        class="w-full px-4 py-3 bg-bordeaux text-white rounded-lg hover:bg-bordeaux-dark transition-colors flex items-center justify-center gap-2 disabled:opacity-60"
+                                        ${state.bulkModal.importing || state.bulkModal.selectedVideoIds.size === 0 ? 'disabled' : ''}
+                                    >
+                                        ${state.bulkModal.importing ? `
+                                            <svg class="animate-spin h-4 w-4" viewBox="0 0 24 24">
+                                                <circle class="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="4"></circle>
+                                                <path class="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z"></path>
+                                            </svg>
+                                            Import en cours...
+                                        ` : `
+                                            Ajouter ${state.bulkModal.selectedVideoIds.size} vidéo(s)
+                                        `}
+                                    </button>
+                                </div>
+                            ` : ''}
+                        </div>
+                    </div>
+                </div>
+                ` : ''}
+            `;
+            
+            // Réattacher les event listeners après le render
+            setTimeout(() => {
+                setupSearchInput();
+                
+                // Restaurer le focus si nécessaire
+                if (wasSearchFocused) {
+                    const newSearchInput = document.getElementById('search-input');
+                    if (newSearchInput) {
+                        newSearchInput.focus();
+                        // Restaurer la position du curseur à la fin
+                        const cursorPos = searchValue.length;
+                        newSearchInput.setSelectionRange(cursorPos, cursorPos);
+                    }
+                }
+                
+                // Fermer les dropdowns au clic extérieur
+                const closeDropdownsHandler = (e) => {
+                    // Vérifier si le clic est dans un dropdown ou sur le bouton qui l'ouvre
+                    const clickedDropdown = e.target.closest('.steps-dropdown');
+                    const clickedButton = e.target.closest('button') && (e.target.closest('button').nextElementSibling?.classList.contains('steps-dropdown') || e.target.closest('button').onclick?.toString().includes('steps-dropdown'));
+                    
+                    if (!clickedDropdown && !clickedButton) {
+                        document.querySelectorAll('.steps-dropdown').forEach(dropdown => {
+                            dropdown.classList.add('hidden');
+                        });
+                    }
+                };
+                document.removeEventListener('click', closeDropdownsHandler);
+                document.addEventListener('click', closeDropdownsHandler);
+            }, 10);
+        };
+
+        // Fonction pour afficher le transcript dans une modale
+        const showTranscriptModal = async (videoId, videoTitle) => {
+            try {
+                // Récupérer le transcript depuis l'API
+                const response = await fetch(`${API_BASE_URL}/videos/${videoId}`);
+                const data = await response.json();
+                
+                if (!data.video || !data.video.transcript) {
+                    showNotification('Aucun transcript disponible pour cette vidéo', 'warning');
+                    return;
+                }
+                
+                const transcript = data.video.transcript;
+                const segments = transcript.segments || [];
+                
+                // Créer la modale
+                const modal = document.createElement('div');
+                modal.className = 'fixed inset-0 bg-black bg-opacity-50 z-50 flex items-center justify-center p-4';
+                modal.id = 'transcript-modal';
+                
+                // Formater les segments
+                const formatTimestamp = (seconds) => {
+                    const hours = Math.floor(seconds / 3600);
+                    const minutes = Math.floor((seconds % 3600) / 60);
+                    const secs = Math.floor(seconds % 60);
+                    if (hours > 0) {
+                        return `${hours}:${minutes.toString().padStart(2, '0')}:${secs.toString().padStart(2, '0')}`;
+                    }
+                    return `${minutes}:${secs.toString().padStart(2, '0')}`;
+                };
+                
+                const segmentsHtml = segments.map((segment, idx) => {
+                    const start = formatTimestamp(segment.start || 0);
+                    const end = formatTimestamp(segment.end || 0);
+                    const text = segment.text || '';
+                    const speaker = segment.speaker || '';
+                    
+                    return `
+                        <div class="mb-4 p-4 bg-gray-50 rounded-lg border border-gray-200 hover:bg-gray-100 transition-colors">
+                            <div class="flex items-start justify-between mb-2">
+                                <div class="flex items-center gap-2">
+                                    <span class="text-xs font-mono text-blue-600 bg-blue-50 px-2 py-1 rounded">${start} → ${end}</span>
+                                    ${speaker ? `<span class="text-xs text-gray-500">${speaker}</span>` : ''}
+                                </div>
+                                <span class="text-xs text-gray-400">#${idx + 1}</span>
+                            </div>
+                            <p class="text-sm text-gray-800 leading-relaxed">${text}</p>
+                        </div>
+                    `;
+                }).join('');
+                
+                modal.innerHTML = `
+                    <div class="bg-white rounded-lg shadow-xl max-w-4xl w-full max-h-[90vh] flex flex-col">
+                        <!-- Header -->
+                        <div class="flex items-center justify-between p-6 border-b border-gray-200">
+                            <div>
+                                <h2 class="text-xl font-semibold text-gray-900">Transcript</h2>
+                                <p class="text-sm text-gray-500 mt-1">${videoTitle}</p>
+                                <p class="text-xs text-gray-400 mt-1 font-mono">${videoId}</p>
+                            </div>
+                            <button onclick="document.getElementById('transcript-modal').remove()" class="text-gray-400 hover:text-gray-600 transition-colors">
+                                <svg class="w-6 h-6" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                                    <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M6 18L18 6M6 6l12 12" />
+                                </svg>
+                            </button>
+                        </div>
+                        
+                        <!-- Stats -->
+                        <div class="px-6 py-4 bg-gray-50 border-b border-gray-200">
+                            <div class="flex items-center gap-6 text-sm">
+                                <div>
+                                    <span class="text-gray-500">Segments:</span>
+                                    <span class="font-semibold text-gray-900 ml-2">${segments.length}</span>
+                                </div>
+                                ${transcript.meta && transcript.meta.duration ? `
+                                    <div>
+                                        <span class="text-gray-500">Durée:</span>
+                                        <span class="font-semibold text-gray-900 ml-2">${formatTimestamp(transcript.meta.duration)}</span>
+                                    </div>
+                                ` : ''}
+                            </div>
+                        </div>
+                        
+                        <!-- Content -->
+                        <div class="flex-1 overflow-y-auto p-6">
+                            ${segments.length > 0 ? segmentsHtml : '<p class="text-gray-500 text-center py-8">Aucun segment disponible</p>'}
+                        </div>
+                        
+                        <!-- Footer -->
+                        <div class="px-6 py-4 border-t border-gray-200 bg-gray-50 flex justify-end">
+                            <button onclick="document.getElementById('transcript-modal').remove()" class="px-4 py-2 bg-gray-200 text-gray-700 rounded-lg hover:bg-gray-300 transition-colors">
+                                Fermer
+                            </button>
+                        </div>
+                    </div>
+                `;
+                
+                document.body.appendChild(modal);
+                
+                // Fermer avec Escape
+                const handleEscape = (e) => {
+                    if (e.key === 'Escape') {
+                        modal.remove();
+                        document.removeEventListener('keydown', handleEscape);
+                    }
+                };
+                document.addEventListener('keydown', handleEscape);
+                
+                // Fermer en cliquant sur le fond
+                modal.addEventListener('click', (e) => {
+                    if (e.target === modal) {
+                        modal.remove();
+                        document.removeEventListener('keydown', handleEscape);
+                    }
+                });
+                
+            } catch (error) {
+                console.error('Erreur lors du chargement du transcript:', error);
+                showNotification('Erreur lors du chargement du transcript', 'error');
+            }
+        };
+        
+        // Event listener pour la recherche (évite le problème de focus)
+        let searchInputTimeout = null;
+        const setupSearchInput = () => {
+            const searchInput = document.getElementById('search-input');
+            if (searchInput) {
+                // Supprimer les anciens listeners
+                searchInput.removeEventListener('input', handleSearchInput);
+                searchInput.removeEventListener('keydown', handleSearchKeydown);
+                
+                // Ajouter les nouveaux listeners
+                searchInput.addEventListener('input', handleSearchInput);
+                searchInput.addEventListener('keydown', handleSearchKeydown);
+            }
+        };
+        
+        const handleSearchInput = (e) => {
+            state.searchQuery = e.target.value;
+            // Debounce pour éviter trop de renders
+            clearTimeout(searchInputTimeout);
+            searchInputTimeout = setTimeout(() => {
+                render();
+                // Réattacher le listener après le render
+                setTimeout(setupSearchInput, 50);
+            }, 300);
+        };
+        
+        const handleSearchKeydown = (e) => {
+            // Permettre Enter pour rechercher immédiatement
+            if (e.key === 'Enter') {
+                clearTimeout(searchInputTimeout);
+                render();
+                setTimeout(setupSearchInput, 50);
+            }
+        };
+        
+        // Initialisation
+        fetchVideos();
+        
+        // Polling intelligent : seulement si pas de vidéos actives en SSE
+        let pollingInterval = null;
+        
+        const startPolling = () => {
+            if (pollingInterval) return;
+            
+            pollingInterval = setInterval(() => {
+                // Vérifier s'il y a des vidéos en cours
+                const hasActiveVideos = state.videos.some(v => 
+                    v.global_status === 'RUNNING' || 
+                    v.asr_status === 'RUNNING' || 
+                    v.diar_status === 'RUNNING' ||
+                    v.merge_status === 'RUNNING'
+                );
+                
+                // Si pas de vidéos actives, polling moins fréquent (30s)
+                // Sinon, polling normal (10s) pour les vidéos non-trackées
+                if (!hasActiveVideos) {
+                    // Polling moins fréquent si aucune vidéo active
+                    clearInterval(pollingInterval);
+                    pollingInterval = setInterval(fetchVideos, 30000);
+                } else {
+                    // Polling normal pour synchroniser les vidéos non-trackées
+                    fetchVideos();
+                }
+            }, 10000);
+        };
+        
+        startPolling();
+    </script>
+    <style>
+        @keyframes fadeIn {
+            from { opacity: 0; }
+            to { opacity: 1; }
+        }
+        @keyframes slideUp {
+            from {
+                transform: translateY(20px);
+                opacity: 0;
+            }
+            to {
+                transform: translateY(0);
+                opacity: 1;
+            }
+        }
+        @keyframes slideIn {
+            from {
+                transform: translateX(10px);
+                opacity: 0;
+            }
+            to {
+                transform: translateX(0);
+                opacity: 1;
+            }
+        }
+        .animate-fade-in {
+            animation: fadeIn 0.2s ease-out;
+        }
+        .animate-slide-up {
+            animation: slideUp 0.3s ease-out;
+        }
+        .animate-slide-in {
+            animation: slideIn 0.3s ease-out;
+        }
+        
+        @keyframes spin {
+            from { transform: rotate(0deg); }
+            to { transform: rotate(360deg); }
+        }
+        
+        .animate-spin {
+            animation: spin 1s linear infinite;
+        }
+    </style>
+</body>
+</html>
+

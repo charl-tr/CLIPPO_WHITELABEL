@@ -1,0 +1,317 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>ChromaDB Admin - Knowledge Base</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <style>
+        body {
+            font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+        }
+    </style>
+</head>
+<body class="bg-gray-50 min-h-screen">
+    <div class="max-w-7xl mx-auto px-4 py-8">
+        <!-- Header -->
+        <div class="mb-8">
+            <div class="flex items-center justify-between mb-4">
+                <div>
+                    <h1 class="text-3xl font-bold text-gray-900">ChromaDB Knowledge Base</h1>
+                    <p class="text-gray-600 mt-1">Visualisation et gestion de la base vectorielle</p>
+                </div>
+                <div class="flex gap-3">
+                    <a href="/chat.html" class="px-4 py-2 bg-blue-600 text-white rounded-lg hover:bg-blue-700 transition-colors">
+                        Chat
+                    </a>
+                    <a href="/studio" class="px-4 py-2 bg-gray-200 text-gray-700 rounded-lg hover:bg-gray-300 transition-colors">
+                        Studio
+                    </a>
+                </div>
+            </div>
+            
+            <!-- Stats Cards -->
+            <div id="stats-container" class="grid grid-cols-1 md:grid-cols-3 gap-4 mb-6">
+                <div class="bg-white rounded-lg shadow p-4">
+                    <div class="text-sm text-gray-600">Vidéos indexées</div>
+                    <div id="total-videos" class="text-2xl font-bold text-gray-900">-</div>
+                </div>
+                <div class="bg-white rounded-lg shadow p-4">
+                    <div class="text-sm text-gray-600">Segments totaux</div>
+                    <div id="total-segments" class="text-2xl font-bold text-gray-900">-</div>
+                </div>
+                <div class="bg-white rounded-lg shadow p-4">
+                    <div class="text-sm text-gray-600">Statut</div>
+                    <div id="status" class="text-lg font-semibold text-green-600">Chargement...</div>
+                </div>
+            </div>
+        </div>
+
+        <!-- Actions -->
+        <div class="bg-white rounded-lg shadow p-4 mb-6">
+            <div class="flex flex-wrap gap-3">
+                <button onclick="refreshData()" class="px-4 py-2 bg-blue-600 text-white rounded-lg hover:bg-blue-700 transition-colors">
+                    🔄 Actualiser
+                </button>
+                <button onclick="indexPending()" class="px-4 py-2 bg-green-600 text-white rounded-lg hover:bg-green-700 transition-colors">
+                    ➕ Indexer les vidéos en attente
+                </button>
+                <input 
+                    type="text" 
+                    id="search-input" 
+                    placeholder="Rechercher dans ChromaDB..." 
+                    class="flex-1 min-w-[200px] px-4 py-2 border border-gray-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500"
+                    onkeydown="if(event.key==='Enter') searchChromaDB()"
+                >
+                <button onclick="searchChromaDB()" class="px-4 py-2 bg-purple-600 text-white rounded-lg hover:bg-purple-700 transition-colors">
+                    🔍 Rechercher
+                </button>
+            </div>
+        </div>
+
+        <!-- Search Results -->
+        <div id="search-results" class="hidden mb-6">
+            <div class="bg-white rounded-lg shadow p-6">
+                <h2 class="text-xl font-bold mb-4">Résultats de recherche</h2>
+                <div id="search-results-content"></div>
+            </div>
+        </div>
+
+        <!-- Videos List -->
+        <div class="bg-white rounded-lg shadow">
+            <div class="p-6 border-b border-gray-200">
+                <h2 class="text-xl font-bold">Vidéos indexées</h2>
+            </div>
+            <div id="videos-list" class="p-6">
+                <div class="text-center text-gray-500 py-12">Chargement...</div>
+            </div>
+        </div>
+    </div>
+
+    <script>
+        const API_BASE = 'http://localhost:8000';
+
+        async function loadStats() {
+            try {
+                const response = await fetch(`${API_BASE}/chromadb/stats`);
+                const stats = await response.json();
+                
+                document.getElementById('total-segments').textContent = stats.total_videos || 0;
+                document.getElementById('status').textContent = stats.error ? '❌ Erreur' : '✅ Actif';
+                document.getElementById('status').className = stats.error 
+                    ? 'text-lg font-semibold text-red-600' 
+                    : 'text-lg font-semibold text-green-600';
+            } catch (error) {
+                console.error('Erreur stats:', error);
+                document.getElementById('status').textContent = '❌ Erreur';
+                document.getElementById('status').className = 'text-lg font-semibold text-red-600';
+            }
+        }
+
+        async function loadVideos() {
+            try {
+                const response = await fetch(`${API_BASE}/chromadb/videos`);
+                const data = await response.json();
+                
+                document.getElementById('total-videos').textContent = data.total_videos || 0;
+                
+                const videosList = document.getElementById('videos-list');
+                
+                if (!data.videos || data.videos.length === 0) {
+                    videosList.innerHTML = `
+                        <div class="text-center py-12">
+                            <div class="text-gray-400 text-lg mb-2">Aucune vidéo indexée</div>
+                            <div class="text-gray-500 text-sm">Utilisez "Indexer les vidéos en attente" pour commencer</div>
+                        </div>
+                    `;
+                    return;
+                }
+                
+                videosList.innerHTML = data.videos.map(video => `
+                    <div class="border-b border-gray-200 py-4 last:border-b-0">
+                        <div class="flex items-start justify-between">
+                            <div class="flex-1">
+                                <h3 class="font-semibold text-gray-900 mb-1">
+                                    <a href="${video.url || '#'}" target="_blank" class="hover:text-blue-600">
+                                        ${escapeHtml(video.title || 'Sans titre')}
+                                    </a>
+                                </h3>
+                                <div class="flex flex-wrap gap-4 text-sm text-gray-600 mt-2">
+                                    <span>📹 ${video.video_id}</span>
+                                    <span>📊 ${video.segment_count} segments</span>
+                                    ${video.duration ? `<span>⏱️ ${formatDuration(video.duration)}</span>` : ''}
+                                </div>
+                            </div>
+                            <div class="flex gap-2 ml-4">
+                                <button 
+                                    onclick="reindexVideo('${video.video_id}')" 
+                                    class="px-3 py-1 text-xs bg-blue-50 text-blue-600 rounded hover:bg-blue-100 transition-colors"
+                                >
+                                    🔄 Réindexer
+                                </button>
+                                <button 
+                                    onclick="deleteVideo('${video.video_id}')" 
+                                    class="px-3 py-1 text-xs bg-red-50 text-red-600 rounded hover:bg-red-100 transition-colors"
+                                >
+                                    🗑️ Supprimer
+                                </button>
+                            </div>
+                        </div>
+                    </div>
+                `).join('');
+            } catch (error) {
+                console.error('Erreur chargement vidéos:', error);
+                document.getElementById('videos-list').innerHTML = `
+                    <div class="text-center py-12 text-red-600">
+                        Erreur lors du chargement : ${error.message}
+                    </div>
+                `;
+            }
+        }
+
+        async function searchChromaDB() {
+            const query = document.getElementById('search-input').value.trim();
+            if (!query) return;
+            
+            const resultsDiv = document.getElementById('search-results');
+            const contentDiv = document.getElementById('search-results-content');
+            
+            resultsDiv.classList.remove('hidden');
+            contentDiv.innerHTML = '<div class="text-gray-500">Recherche en cours...</div>';
+            
+            try {
+                const response = await fetch(`${API_BASE}/chromadb/search?q=${encodeURIComponent(query)}&limit=10`);
+                const data = await response.json();
+                
+                if (!data.results || data.results.length === 0) {
+                    contentDiv.innerHTML = '<div class="text-gray-500">Aucun résultat trouvé</div>';
+                    return;
+                }
+                
+                contentDiv.innerHTML = data.results.map(result => {
+                    const segments = result.segments || [];
+                    return `
+                        <div class="border-b border-gray-200 py-4 last:border-b-0">
+                            <h3 class="font-semibold text-gray-900 mb-2">
+                                <a href="${result.metadata.url || '#'}" target="_blank" class="hover:text-blue-600">
+                                    ${escapeHtml(result.metadata.title || 'Sans titre')}
+                                </a>
+                            </h3>
+                            <div class="text-sm text-gray-600 mb-2">
+                                Pertinence: ${Math.round((1 - result.distance) * 100)}% | 
+                                ${segments.length} segment(s) trouvé(s)
+                            </div>
+                            <div class="space-y-2 mt-3">
+                                ${segments.map(seg => `
+                                    <div class="bg-gray-50 rounded p-2 text-sm">
+                                        <div class="flex items-center gap-2 mb-1">
+                                            <a href="${result.metadata.url}&t=${Math.floor(seg.start)}s" target="_blank" 
+                                               class="text-blue-600 hover:text-blue-700 font-medium">
+                                                ⏱️ ${formatTimestamp(seg.start)}
+                                            </a>
+                                            <span class="text-gray-500">→</span>
+                                            <span class="text-gray-500">${formatTimestamp(seg.end)}</span>
+                                        </div>
+                                        <div class="text-gray-700">${escapeHtml(seg.text || '').substring(0, 200)}...</div>
+                                    </div>
+                                `).join('')}
+                            </div>
+                        </div>
+                    `;
+                }).join('');
+            } catch (error) {
+                contentDiv.innerHTML = `<div class="text-red-600">Erreur : ${error.message}</div>`;
+            }
+        }
+
+        async function reindexVideo(videoId) {
+            if (!confirm(`Réindexer la vidéo ${videoId} ?`)) return;
+            
+            try {
+                const response = await fetch(`${API_BASE}/chromadb/index/${videoId}`, { method: 'POST' });
+                const data = await response.json();
+                
+                if (data.success) {
+                    alert('✅ Vidéo réindexée avec succès');
+                    refreshData();
+                } else {
+                    alert('❌ Erreur : ' + (data.detail || 'Inconnue'));
+                }
+            } catch (error) {
+                alert('❌ Erreur : ' + error.message);
+            }
+        }
+
+        async function deleteVideo(videoId) {
+            if (!confirm(`Supprimer la vidéo ${videoId} de ChromaDB ?`)) return;
+            
+            try {
+                const response = await fetch(`${API_BASE}/chromadb/video/${videoId}`, { method: 'DELETE' });
+                const data = await response.json();
+                
+                if (data.success) {
+                    alert('✅ Vidéo supprimée de ChromaDB');
+                    refreshData();
+                } else {
+                    alert('❌ Erreur : ' + (data.detail || 'Inconnue'));
+                }
+            } catch (error) {
+                alert('❌ Erreur : ' + error.message);
+            }
+        }
+
+        async function indexPending() {
+            if (!confirm('Indexer toutes les vidéos en attente ? Cela peut prendre du temps.')) return;
+            
+            try {
+                const response = await fetch(`${API_BASE}/chromadb/index-pending`, { method: 'POST' });
+                const data = await response.json();
+                
+                alert(`✅ Indexation lancée\n\nStatistiques:\n- Total: ${data.stats.total}\n- Indexées: ${data.stats.indexed}\n- Erreurs: ${data.stats.errors}`);
+                setTimeout(refreshData, 2000);
+            } catch (error) {
+                alert('❌ Erreur : ' + error.message);
+            }
+        }
+
+        function refreshData() {
+            loadStats();
+            loadVideos();
+        }
+
+        function formatTimestamp(seconds) {
+            const hours = Math.floor(seconds / 3600);
+            const minutes = Math.floor((seconds % 3600) / 60);
+            const secs = Math.floor(seconds % 60);
+            
+            if (hours > 0) {
+                return `${hours}:${minutes.toString().padStart(2, '0')}:${secs.toString().padStart(2, '0')}`;
+            }
+            return `${minutes}:${secs.toString().padStart(2, '0')}`;
+        }
+
+        function formatDuration(seconds) {
+            if (!seconds) return '-';
+            const hours = Math.floor(seconds / 3600);
+            const minutes = Math.floor((seconds % 3600) / 60);
+            if (hours > 0) {
+                return `${hours}h ${minutes}min`;
+            }
+            return `${minutes}min`;
+        }
+
+        function escapeHtml(text) {
+            const div = document.createElement('div');
+            div.textContent = text;
+            return div.innerHTML;
+        }
+
+        // Charger au démarrage
+        refreshData();
+        
+        // Actualiser toutes les 30 secondes
+        setInterval(refreshData, 30000);
+    </script>
+</body>
+</html>
+
